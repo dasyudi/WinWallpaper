@@ -1,6 +1,6 @@
 # 验证结果
 
-## 0.2.6 代码检查与优化
+## 0.1.0 正式版验证
 
 本轮使用已安装的 Windows PowerShell、MSVC/MSBuild、.NET SDK、Windows SDK 和 FFmpeg。原生集成检查 **126 项通过**，WinUI 集成检查 **29 项通过**；C++ `/analyze` 检查 **0 警告、0 错误**。Release 构建通过。
 
