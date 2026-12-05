@@ -1,0 +1,9 @@
+/build/
+/dist/
+/artifacts/
+/.vs/
+*.user
+*.VC.db
+/.packages/
+/ui/bin/
+/ui/obj/

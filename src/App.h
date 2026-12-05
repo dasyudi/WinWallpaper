@@ -1,0 +1,71 @@
+#pragma once
+#include "Common.h"
+#include "Settings.h"
+#include "Player.h"
+#include "Desktop.h"
+#include "Policy.h"
+#include <shellapi.h>
+#include <memory>
+
+namespace qj {
+struct Options {
+    bool tray{}, smoke{}, background{}, testSession{};
+    fs::path video, reportDirectory, dataDirectory;
+};
+class SmokeTest;
+class App {
+public:
+    explicit App(Options options);
+    ~App();
+    int Run();
+    void ShowLibrary();
+    void Apply(const fs::path& path);
+    void Stop(bool clearActive = true);
+    void RefreshPolicy();
+    void UpdateUi();
+    void Save();
+    void PublishStatus();
+    void ShowFailure(const Failure& error, bool notify = true);
+    HWND Controller() const { return controller_; }
+    HWND Library() const;
+    HWND Wallpaper() const { return wallpaper_; }
+    Player& VideoPlayer() { return player_; }
+    const Settings& Configuration() const { return settings_; }
+    const std::wstring& LastError() const { return lastError_; }
+    friend class SmokeTest;
+private:
+    static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
+    LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
+    void RegisterClasses();
+    void Import(const std::vector<fs::path>& paths);
+    void Command(UINT id);
+    void ReceiveCommand(const std::wstring& text);
+    void AddTray();
+    void UpdateTray();
+    void TrayMenu();
+    void Balloon(const std::wstring& message, bool error = false);
+    void RecoverDesktop();
+    void OpenWallpaper();
+    void HandleFailure(const Failure& error, bool command);
+    std::wstring Status() const;
+    Options options_;
+    fs::path dataDirectory_;
+    Settings settings_;
+    PolicyState policy_;
+    PauseReason currentReason_{PauseReason::None};
+    Player player_;
+    HWND controller_{}, wallpaper_{};
+    HICON icon_{};
+    HPOWERNOTIFY sessionPowerNotify_{};
+    UINT generation_{}, taskbarCreated_{};
+    NOTIFYICONDATAW tray_{};
+    bool stopping_{}, exiting_{}, recovering_{}, autoUnloaded_{};
+    ULONGLONG recoveryAt_{};
+    UINT recoveryAttempts_{};
+    std::wstring lastError_, lastCommandError_;
+    std::string lastSnapshot_;
+    std::unique_ptr<SmokeTest> smoke_;
+};
+inline constexpr UINT IdPause = 102, IdStop = 103, IdLibrary = 109, IdExit = 110;
+}

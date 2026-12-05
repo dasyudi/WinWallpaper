@@ -1,0 +1,670 @@
+#include "SmokeTest.h"
+#include "App.h"
+#include <psapi.h>
+#include <wincodec.h>
+#include <wtsapi32.h>
+#include <cmath>
+#include <shldisp.h>
+#include <commctrl.h>
+
+namespace qj {
+namespace {
+void ToggleDesktop() {
+    ComPtr<IShellDispatch4> shell;
+    Check(CoCreateInstance(CLSID_Shell, nullptr, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&shell)), L"打开桌面失败");
+    Check(shell->ToggleDesktop(), L"显示桌面失败");
+}
+void DisplayNotification(HWND controller, DWORD state) {
+    struct Notification { GUID guid; DWORD length; DWORD value; } notification{
+        GUID_SESSION_DISPLAY_STATUS, sizeof(DWORD), state};
+    SendMessageW(controller, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, reinterpret_cast<LPARAM>(&notification));
+}
+ULONGLONG ProcessCpu() {
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    CheckWin(GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user), L"读取进程时间失败");
+    ULARGE_INTEGER k{}, u{};
+    k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
+    return k.QuadPart + u.QuadPart;
+}
+void Capture(HWND window, const fs::path& path, bool actualScreen = false) {
+    RECT rectangle{};
+    if (window) GetWindowRect(window, &rectangle);
+    else {
+        rectangle.right = GetSystemMetrics(SM_CXSCREEN);
+        rectangle.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    const int width = rectangle.right - rectangle.left, height = rectangle.bottom - rectangle.top;
+    HDC screen = GetDC(nullptr), memory = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ old = SelectObject(memory, bitmap);
+    if (window && actualScreen) BitBlt(memory, 0, 0, width, height, screen, rectangle.left, rectangle.top, SRCCOPY | CAPTUREBLT);
+    else if (window) PrintWindow(window, memory, PW_RENDERFULLCONTENT);
+    else BitBlt(memory, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
+    SelectObject(memory, old);
+    DeleteDC(memory); ReleaseDC(nullptr, screen);
+    try {
+        ComPtr<IWICImagingFactory> factory;
+        Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)), L"创建截图编码器失败");
+        ComPtr<IWICBitmap> image;
+        Check(factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, &image), L"读取截图失败");
+        ComPtr<IWICStream> stream;
+        Check(factory->CreateStream(&stream), L"创建截图文件失败");
+        Check(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE), L"打开截图文件失败");
+        ComPtr<IWICBitmapEncoder> encoder;
+        Check(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), L"创建 PNG 编码器失败");
+        Check(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), L"初始化 PNG 失败");
+        ComPtr<IWICBitmapFrameEncode> frame;
+        Check(encoder->CreateNewFrame(&frame, nullptr), L"创建截图帧失败");
+        Check(frame->Initialize(nullptr), L"初始化截图帧失败");
+        Check(frame->WriteSource(image.Get(), nullptr), L"写入截图失败");
+        Check(frame->Commit(), L"保存截图帧失败");
+        Check(encoder->Commit(), L"保存截图失败");
+    } catch (...) { DeleteObject(bitmap); throw; }
+    DeleteObject(bitmap);
+}
+std::string Utf8(const std::wstring& value) {
+    const int length = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    std::string result(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), result.data(), length, nullptr, nullptr);
+    return result;
+}
+LRESULT CALLBACK ProbeProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_TIMER || message == WM_CLOSE) { DestroyWindow(window); return 0; }
+    if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+}
+namespace {
+int RunWindowProbe(bool maximized) {
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = ProbeProc;
+    cls.lpszClassName = maximized ? L"Wallpaper.Test.Maximized" : L"Wallpaper.Test.Fullscreen";
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    if (!RegisterClassW(&cls)) return 1;
+    MONITORINFO primary{sizeof(primary)};
+    if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary)) return 1;
+    HWND window = CreateWindowExW(0, cls.lpszClassName,
+        maximized ? L"动态壁纸 · 最大化暂停测试" : L"动态壁纸 · 全屏暂停测试",
+        maximized ? WS_OVERLAPPEDWINDOW : WS_POPUP,
+        primary.rcMonitor.left + (maximized ? 80 : 0), primary.rcMonitor.top + (maximized ? 80 : 0),
+        maximized ? 800 : primary.rcMonitor.right - primary.rcMonitor.left,
+        maximized ? 500 : primary.rcMonitor.bottom - primary.rcMonitor.top,
+        nullptr, nullptr, cls.hInstance, nullptr);
+    if (!window) return 1;
+    ShowWindow(window, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    SetForegroundWindow(window); SetTimer(window, 1, 30000, nullptr);
+    MSG message{};
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+    return 0;
+}
+}
+int RunFullscreenProbe() { return RunWindowProbe(false); }
+int RunMaximizedProbe() { return RunWindowProbe(true); }
+int CaptureWindowForTest(DWORD process, const fs::path& path) {
+    struct Search { DWORD process; HWND window; LONGLONG area{}; } search{process, nullptr};
+    EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
+        auto& result = *reinterpret_cast<Search*>(pointer);
+        DWORD pid{}; GetWindowThreadProcessId(window, &pid);
+        if (pid == result.process && IsWindowVisible(window) && GetWindowTextLengthW(window) > 0) {
+            RECT bounds{};
+            if (GetWindowRect(window, &bounds)) {
+                const auto area = static_cast<LONGLONG>(bounds.right - bounds.left) * (bounds.bottom - bounds.top);
+                if (area > result.area) { result.window = window; result.area = area; }
+            }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    if (!search.window) return 1;
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+    INPUT wake{}; wake.type = INPUT_MOUSE; wake.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &wake, sizeof(wake));
+    if (IsIconic(search.window)) ShowWindow(search.window, SW_RESTORE);
+    DWORD foregroundProcess{};
+    GetWindowThreadProcessId(GetForegroundWindow(), &foregroundProcess);
+    if (foregroundProcess != process) {
+        RECT rectangle{}; GetWindowRect(search.window, &rectangle);
+        POINT cursor{}; GetCursorPos(&cursor);
+        SetWindowPos(search.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetCursorPos(rectangle.left + 150, rectangle.top + 20);
+        INPUT click[2]{}; click[0].type = click[1].type = INPUT_MOUSE;
+        click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(2, click, sizeof(INPUT));
+        SetWindowPos(search.window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetCursorPos(cursor.x, cursor.y);
+    }
+    Sleep(500);
+    fs::create_directories(path.parent_path()); Capture(search.window, path, true);
+    SetThreadExecutionState(ES_CONTINUOUS); return 0;
+}
+SmokeTest::SmokeTest(App& app, fs::path directory) : app_(app), directory_(std::move(directory)) {
+    fs::create_directories(directory_);
+    report_.open(directory_ / L"smoke-test.txt", std::ios::trunc);
+    report_ << "Wallpaper " << Utf8(Version) << " native integration test\n";
+    originalForeground_ = GetForegroundWindow();
+    GetCursorPos(&originalCursor_);
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    INPUT wake{}; wake.type = INPUT_MOUSE; wake.mi.dwFlags = MOUSEEVENTF_MOVE;
+    SendInput(1, &wake, sizeof(wake));
+    started_ = stageTime_ = GetTickCount64();
+    app_.settings_.pauseFullscreen = false;
+    app_.policy_.pauseFullscreen = false;
+    Expect(EvaluatePolicy({}) == PauseReason::None, "idle policy allows playback");
+    PolicyState policy;
+    policy.manual = true; policy.locked = true; policy.fullscreen = true;
+    Expect(EvaluatePolicy(policy) == PauseReason::Manual, "manual pause survives system conditions");
+    policy.manual = false;
+    Expect(EvaluatePolicy(policy) == PauseReason::Locked, "lock pauses regardless of fullscreen preference");
+    policy.locked = false; policy.pauseFullscreen = false;
+    Expect(EvaluatePolicy(policy) == PauseReason::None, "fullscreen pause can be disabled");
+    policy.fullscreen = false; policy.windowCovered = true; policy.pauseFullscreen = true;
+    Expect(EvaluatePolicy(policy) == PauseReason::WindowCovered, "maximized window coverage pauses playback");
+    policy.manual = true;
+    Expect(EvaluatePolicy(policy) == PauseReason::Manual, "manual pause takes priority over window coverage");
+    policy.manual = false; policy.pauseFullscreen = false;
+    Expect(EvaluatePolicy(policy) == PauseReason::None, "window coverage pause shares the automatic pause preference");
+    const auto wide = FillCrop(1920, 1080, 1024, 768);
+    Expect(wide.left > 0 && wide.right < 1 && wide.top == 0, "fill crops horizontal excess");
+    const auto tall = FillCrop(1080, 1920, 1920, 1080);
+    Expect(tall.top > 0 && tall.bottom < 1 && tall.left == 0, "fill crops vertical excess");
+    const auto roundtrip = directory_ / L"roundtrip";
+    Settings original;
+    original.videos = {directory_ / L"中文 视频 #1 %25.mp4"};
+    original.active = original.videos[0]; original.mute = false; original.pauseFullscreen = false;
+    original.fit = FitMode::Fit; original.manualPaused = true; original.releaseOnCover = true;
+    original.Save(roundtrip);
+    const auto restored = Settings::Load(roundtrip);
+    Expect(restored.videos == original.videos && restored.active == original.active && !restored.mute &&
+        !restored.pauseFullscreen && restored.fit == FitMode::Fit && restored.manualPaused && restored.releaseOnCover,
+        "settings persist Unicode paths and playback preferences");
+    CheckWin(WritePrivateProfileStringW(L"General", L"ReleaseOnCover", nullptr, (roundtrip / L"settings.ini").c_str()), L"准备旧版设置测试失败");
+    Expect(!Settings::Load(roundtrip).releaseOnCover, "existing settings keep pause behavior until resource release is selected");
+    auto upper = original.active.wstring();
+    std::transform(upper.begin(), upper.end(), upper.begin(), towupper);
+    original.videos.push_back(upper);
+    original.videos.push_back(original.active.parent_path() / L"." / original.active.filename());
+    original.active = upper;
+    original.Save(roundtrip);
+    const auto normalized = Settings::Load(roundtrip);
+    Expect(normalized.videos.size() == 1 && normalized.active == normalized.videos.front(),
+        "persisted duplicate, case and dot-segment paths resolve to one library item");
+    original.videos.push_back(fs::path(L"C:\\bad\n[General]\nMute=0.mp4"));
+    bool invalidPathRejected{};
+    try { original.Save(roundtrip); } catch (const Failure&) { invalidPathRejected = true; }
+    Expect(invalidPathRejected && Settings::Load(roundtrip).videos == normalized.videos,
+        "invalid paths cannot inject INI fields or replace valid saved settings");
+    const auto commandResult = [&](std::wstring text, DWORD bytes = 0) {
+        COPYDATASTRUCT packet{CopyDataTag, bytes ? bytes : static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)), text.data()};
+        return SendMessageW(app_.controller_, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&packet));
+    };
+    const auto generation = app_.generation_;
+    Expect(commandResult(L"stop\nextra") == 0 && app_.generation_ == generation,
+        "unexpected stop arguments are rejected without changing playback");
+    auto embeddedNull = std::wstring(L"stop"); embeddedNull.push_back(L'\0'); embeddedNull += L"hidden";
+    Expect(commandResult(embeddedNull) == 0 && app_.generation_ == generation,
+        "embedded NUL command data is rejected before dispatch");
+    Expect(commandResult(L"stop", 3) == 0 && commandResult(L"stop", 8) == 0 &&
+        commandResult(L"stop", MaxCommandBytes + 2) == 0 && app_.generation_ == generation,
+        "odd, unterminated and oversized IPC packets are rejected");
+    Expect(commandResult(L"mute\n2") == 0 && app_.settings_.mute &&
+        commandResult(L"coverage\n3") == 0 && !app_.settings_.pauseFullscreen,
+        "out-of-range preferences do not alter playback settings");
+    std::wstring tooMany = L"import";
+    for (size_t i = 0; i <= MaxVideos; ++i) tooMany += L"\nC:\\video.mp4";
+    Expect(commandResult(tooMany) == 0 && app_.settings_.videos.empty(),
+        "oversized import batches are rejected before filesystem operations");
+    Expect(commandResult(L"mute\n1") == 1 && app_.lastCommandError_.empty(),
+        "a valid command succeeds and clears the previous command error");
+}
+void SmokeTest::Expect(bool condition, const char* name) {
+    report_ << (condition ? "PASS " : "FAIL ") << name << '\n';
+    report_.flush();
+    if (!condition) failed_ = true;
+}
+void SmokeTest::Fail(const Failure& error) {
+    report_ << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n';
+    failed_ = true;
+    Finish();
+}
+void SmokeTest::LaunchProbe(bool maximized) {
+    if (fullscreen_) { PostMessageW(fullscreen_, WM_CLOSE, 0, 0); fullscreen_ = nullptr; }
+    if (probeProcess_) { CloseHandle(probeProcess_); probeProcess_ = nullptr; }
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    auto command = L"\"" + ExePath().wstring() + (maximized ? L"\" --maximized-probe" : L"\" --fullscreen-probe");
+    CheckWin(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process),
+        L"启动窗口暂停测试失败");
+    probeProcess_ = process.hProcess; CloseHandle(process.hThread);
+    AllowSetForegroundWindow(process.dwProcessId);
+}
+void SmokeTest::LaunchCoverageProbe() {
+    if (fullscreen_) { PostMessageW(fullscreen_, WM_CLOSE, 0, 0); fullscreen_ = nullptr; }
+    if (probeProcess_) { CloseHandle(probeProcess_); probeProcess_ = nullptr; }
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    auto command = L"\"" + ExePath().wstring() + L"\" --coverage-probe " + std::to_wstring(static_cast<int>(coverageMode_));
+    CheckWin(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process),
+        L"启动全屏模式验证失败");
+    probeProcess_ = process.hProcess; CloseHandle(process.hThread);
+    AllowSetForegroundWindow(process.dwProcessId);
+    report_ << "Fullscreen mode: " << Utf8(CoverageProbeName(coverageMode_)) << '\n'; report_.flush();
+}
+void SmokeTest::Finish() {
+    if (desktopToggled_) { ToggleDesktop(); desktopToggled_ = false; }
+    if (fullscreen_) PostMessageW(fullscreen_, WM_CLOSE, 0, 0);
+    if (probeProcess_) { CloseHandle(probeProcess_); probeProcess_ = nullptr; }
+    if (!app_.lastError_.empty()) report_ << "Last error: " << Utf8(app_.lastError_) << '\n';
+    report_ << (failed_ ? "RESULT FAIL\n" : "RESULT PASS\n"); report_.flush();
+    app_.Stop();
+    SetThreadExecutionState(ES_CONTINUOUS);
+    if (originalForeground_ && IsWindow(originalForeground_)) SetForegroundWindow(originalForeground_);
+    PostQuitMessage(failed_ ? 1 : 0);
+    stage_ = 99;
+}
+void SmokeTest::Tick() {
+    if (stage_ == 99) return;
+    const ULONGLONG now = GetTickCount64(), elapsed = now - stageTime_;
+    if (now - started_ > 150000) { Expect(false, "integration test completed before timeout"); Finish(); return; }
+    auto& player = app_.player_;
+    const auto resourcesReleased = [&]() {
+        return !app_.wallpaper_ && !player.IsReady() && !player.engine_ && !player.extended_ &&
+            !player.notify_ && !player.device_ && !player.manager_ && !player.composition_ &&
+            !player.target_ && !player.visual_ && !player.surface_ && !player.surfaceHandle_;
+    };
+    switch (stage_) {
+    case 0:
+        if (!app_.lastError_.empty()) { Expect(false, "video opens successfully"); Finish(); return; }
+        if (!player.IsReady()) return;
+        if (app_.policy_.displayOff) {
+            report_ << "NOTE Session display initially reported off; simulating an on notification for playback tests.\n";
+            DisplayNotification(app_.controller_, 1);
+        }
+        Expect(player.Width() == 1920 && player.Height() == 1080, "1080p video metadata loaded");
+        Expect(player.IsMuted() && player.Loops(), "silent looping enabled");
+        Expect((GetWindowLongPtrW(app_.wallpaper_, GWL_STYLE) & WS_CHILD) != 0 &&
+            (WindowClass(GetParent(app_.wallpaper_)) == L"Progman" ||
+             WindowClass(GetParent(app_.wallpaper_)) == L"WorkerW"), "video window attached to shell desktop");
+        {
+            const auto shell = FindDesktop();
+            HWND list = FindWindowExW(shell.icons, nullptr, L"SysListView32", nullptr);
+            const LRESULT items = list ? SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) : -1;
+            report_ << "Desktop: modern=" << shell.modern << ", iconsVisible=" << IsWindowVisible(shell.icons)
+                << ", listVisible=" << (list && IsWindowVisible(list)) << ", itemCount=" << items << '\n';
+            for (HWND child = GetWindow(shell.parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                report_ << "Desktop child: " << Utf8(WindowClass(child)) << ", visible=" << IsWindowVisible(child) << '\n';
+            }
+            if (GetParent(shell.icons) == GetParent(app_.wallpaper_)) {
+                bool iconsSeen = false, behind = false;
+                for (HWND child = GetWindow(shell.parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                    if (child == shell.icons) iconsSeen = true;
+                    if (child == app_.wallpaper_) behind = iconsSeen;
+                }
+                Expect(behind, "wallpaper z-order remains behind desktop icons");
+                HWND worker = FindWindowExW(shell.parent, nullptr, L"WorkerW", nullptr);
+                bool videoSeen = false, above = false;
+                for (HWND child = GetWindow(shell.parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                    if (child == app_.wallpaper_) videoSeen = true;
+                    if (child == worker) above = videoSeen;
+                }
+                Expect(above, "wallpaper stays above static wallpaper worker");
+            }
+        }
+        report_ << "Adapter: " << Utf8(player.AdapterName()) << '\n';
+        app_.PublishStatus();
+        Expect(IsFile(app_.dataDirectory_ / L"status.json"), "native status snapshot is available to WinUI client");
+        {
+            const auto window = app_.wallpaper_;
+            SendMessageW(app_.controller_, MsgWallpaperLost, app_.generation_ - 1, 0);
+            Expect(app_.wallpaper_ == window && player.IsReady() && !app_.recovering_,
+                "a stale wallpaper-destroy notification cannot stop the current player");
+        }
+        timeBefore_ = player.Time(); stage_ = 1; stageTime_ = now; break;
+    case 1:
+        if (elapsed < 1500) return;
+        Expect(player.Time() > timeBefore_ + 0.5, "video timeline advances");
+        app_.Command(IdPause); stage_ = 2; stageTime_ = now; break;
+    case 2:
+        if (elapsed < 600) return;
+        timeBefore_ = player.Time(); stage_ = 3; stageTime_ = now; break;
+    case 3:
+        if (elapsed < 1000) return;
+        Expect(player.IsPaused() && std::abs(player.Time() - timeBefore_) < 0.1, "manual pause stops timeline");
+        SendMessageW(app_.controller_, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+        SendMessageW(app_.controller_, MsgResume, 0, 0);
+        Expect(player.IsPaused(), "resume remains paused while session lock notification is active");
+        SendMessageW(app_.controller_, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+        Expect(!player.IsPaused(), "unlock notification resumes eligible video");
+        DisplayNotification(app_.controller_, 0);
+        Expect(player.IsPaused(), "display-off notification pauses playback");
+        DisplayNotification(app_.controller_, 1);
+        Expect(!player.IsPaused(), "display-on notification resumes playback");
+        SendMessageW(app_.controller_, WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+        Expect(player.IsPaused(), "suspend notification pauses playback");
+        SendMessageW(app_.controller_, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+        Expect(!player.IsPaused(), "resume notification restores playback");
+        for (auto fit : {FitMode::Fit, FitMode::Stretch, FitMode::Fill}) player.SetFit(fit);
+        Expect(player.IsReady(), "all video sizing modes apply without renderer failure");
+        ToggleDesktop(); desktopToggled_ = true;
+        app_.settings_.pauseFullscreen = true;
+        app_.RefreshPolicy();
+        LaunchProbe(false);
+        stage_ = 4; stageTime_ = now; break;
+    case 4:
+        if (elapsed < 1500) return;
+        fullscreen_ = FindWindowW(L"Wallpaper.Test.Fullscreen", nullptr);
+        if (fullscreen_) {
+            SetForegroundWindow(fullscreen_);
+            SetWindowPos(fullscreen_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetCursorPos(100, 100);
+            INPUT click[2]{}; click[0].type = click[1].type = INPUT_MOUSE;
+            click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            SendInput(2, click, sizeof(INPUT));
+            SetCursorPos(originalCursor_.x, originalCursor_.y);
+            SetWindowPos(fullscreen_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        app_.RefreshPolicy();
+        Expect(fullscreen_ && CoversPrimaryMonitor(fullscreen_, GetCurrentProcessId()), "external fullscreen window covers primary monitor");
+        if (GetForegroundWindow() == fullscreen_) {
+            Expect(IsFullscreenOnPrimary(GetCurrentProcessId()) && player.IsPaused(), "foreground fullscreen application triggers automatic pause");
+        } else {
+            report_ << "SKIP Foreground activation blocked by Windows; automatic foreground transition requires interactive verification.\n";
+        }
+        app_.ReceiveCommand(L"coverage\n2");
+        Expect(app_.autoUnloaded_ && resourcesReleased() && !app_.settings_.active.empty(),
+            "fullscreen release shuts down the media engine, device, composition and wallpaper while retaining selection");
+        {
+            const auto selected = Settings::Load(app_.dataDirectory_);
+            Expect(selected.pauseFullscreen && selected.releaseOnCover, "resource release choice is persisted");
+        }
+        app_.ReceiveCommand(L"coverage\n1");
+        Expect(!app_.autoUnloaded_ && app_.wallpaper_, "switching from release to pause reloads the covered wallpaper");
+        if (fullscreen_) { PostMessageW(fullscreen_, WM_CLOSE, 0, 0); fullscreen_ = nullptr; }
+        stage_ = 5; stageTime_ = now; break;
+    case 5:
+        if (elapsed < 1200) return;
+        if (!player.IsReady() && elapsed < 12000) return;
+        app_.RefreshPolicy();
+        Expect(!player.IsPaused(), "leaving fullscreen resumes playback");
+        Expect(!app_.Library() && player.IsReady(), "native playback continues without a management window");
+        LaunchProbe(true);
+        stage_ = 10; stageTime_ = now; break;
+    case 10:
+        if (elapsed < 1500) return;
+        fullscreen_ = FindWindowW(L"Wallpaper.Test.Maximized", nullptr);
+        if (!fullscreen_) { Expect(false, "maximized probe opens"); Finish(); return; }
+        app_.RefreshPolicy();
+        Expect(IsZoomed(fullscreen_) && GetWindowCoverage(fullscreen_, GetCurrentProcessId()) != DesktopCoverage::None,
+            "ordinary maximized window covers the primary work area");
+        Expect(player.IsPaused(), "visible maximized window automatically pauses video");
+        stage_ = 11; stageTime_ = now; break;
+    case 11:
+        if (elapsed < 700) return;
+        timeBefore_ = player.Time();
+        stage_ = 12; stageTime_ = now; break;
+    case 12:
+        if (elapsed < 1500) return;
+        Expect(player.IsPaused() && std::abs(player.Time() - timeBefore_) < 0.1,
+            "maximized window pause freezes the media timeline");
+        app_.settings_.pauseFullscreen = false; app_.RefreshPolicy();
+        Expect(!player.IsPaused(), "disabling automatic pause permits playback under a maximized window");
+        app_.settings_.pauseFullscreen = true; app_.RefreshPolicy();
+        ShowWindow(fullscreen_, SW_MINIMIZE);
+        stage_ = 13; stageTime_ = now; break;
+    case 13:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(GetWindowCoverage(fullscreen_, GetCurrentProcessId()) == DesktopCoverage::None && !player.IsPaused(),
+            "minimizing the covering window resumes playback");
+        ShowWindow(fullscreen_, SW_SHOWMAXIMIZED);
+        stage_ = 14; stageTime_ = now; break;
+    case 14:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(player.IsPaused(), "maximizing the window again pauses playback");
+        app_.Command(IdPause);
+        ShowWindow(fullscreen_, SW_RESTORE);
+        stage_ = 15; stageTime_ = now; break;
+    case 15:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(GetWindowCoverage(fullscreen_, GetCurrentProcessId()) == DesktopCoverage::None,
+            "restored partial window does not cover the desktop");
+        Expect(player.IsPaused() && app_.policy_.manual, "ending coverage preserves an earlier manual pause");
+        app_.Command(IdPause);
+        Expect(!player.IsPaused(), "manual resume plays video after restoring the window");
+        ShowWindow(fullscreen_, SW_HIDE);
+        Expect(GetWindowCoverage(fullscreen_, GetCurrentProcessId()) == DesktopCoverage::None,
+            "hidden windows do not trigger automatic pause");
+        SetWindowLongPtrW(fullscreen_, GWL_EXSTYLE, GetWindowLongPtrW(fullscreen_, GWL_EXSTYLE) | WS_EX_LAYERED);
+        CheckWin(SetLayeredWindowAttributes(fullscreen_, 0, 0, LWA_ALPHA), L"设置透明测试窗口失败");
+        ShowWindow(fullscreen_, SW_SHOWMAXIMIZED);
+        stage_ = 16; stageTime_ = now; break;
+    case 16:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(IsZoomed(fullscreen_) && GetWindowCoverage(fullscreen_, GetCurrentProcessId()) == DesktopCoverage::None &&
+            !player.IsPaused(), "transparent maximized overlays do not pause the wallpaper");
+        CheckWin(SetLayeredWindowAttributes(fullscreen_, 0, 255, LWA_ALPHA), L"还原测试窗口透明度失败");
+        app_.ReceiveCommand(L"coverage\n2");
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "maximized coverage releases all playback resources");
+        app_.PublishStatus();
+        Expect(app_.Status().find(L"已停止并释放资源") != std::wstring::npos,
+            "automatic resource release is reported distinctly from manual stop");
+        stage_ = 17; stageTime_ = now; break;
+    case 17:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "policy timer does not recreate resources while covered");
+        SendMessageW(app_.controller_, app_.taskbarCreated_, 0, 0);
+        Expect(app_.autoUnloaded_ && resourcesReleased() && !app_.recovering_,
+            "taskbar recreation keeps an automatically unloaded wallpaper released");
+        app_.Apply(app_.settings_.active);
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "applying a video while covered avoids allocating a decoder or GPU device");
+        app_.ReceiveCommand(L"pause");
+        ShowWindow(fullscreen_, SW_MINIMIZE);
+        stage_ = 18; stageTime_ = now; break;
+    case 18:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(app_.autoUnloaded_ && app_.policy_.manual && resourcesReleased(),
+            "returning to the desktop preserves manual pause without reloading resources");
+        SendMessageW(app_.controller_, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+        app_.ReceiveCommand(L"resume");
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "manual resume does not reload resources while Windows remains locked");
+        SendMessageW(app_.controller_, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+        stage_ = 19; stageTime_ = now; break;
+    case 19:
+        if (!player.IsReady() && elapsed < 12000) return;
+        Expect(player.IsReady() && !player.IsPaused() && !app_.autoUnloaded_ && app_.lastError_.empty(),
+            "resuming on the desktop reloads and plays the released video");
+        Expect(player.IsMuted() == app_.settings_.mute && player.Loops(), "automatic reload preserves mute and loop preferences");
+        ShowWindow(fullscreen_, SW_SHOWMAXIMIZED);
+        stage_ = 20; stageTime_ = now; break;
+    case 20:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "repeated coverage unloads the recreated player again");
+        app_.ShowFailure(Failure(L"测试先前的加载失败", E_FAIL), false);
+        ShowWindow(fullscreen_, SW_MINIMIZE);
+        stage_ = 24; stageTime_ = now; break;
+    case 24:
+        if (!player.IsReady() && elapsed < 12000) return;
+        Expect(player.IsReady() && !player.IsPaused() && !app_.autoUnloaded_ && app_.lastError_.empty(),
+            "successful automatic reload clears an earlier playback error");
+        ShowWindow(fullscreen_, SW_SHOWMAXIMIZED);
+        stage_ = 25; stageTime_ = now; break;
+    case 25:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "automatic reload can be followed by another resource release");
+        app_.ReceiveCommand(L"coverage\n0");
+        Expect(!app_.autoUnloaded_ && app_.wallpaper_, "continue playing reloads resources even while the window stays maximized");
+        stage_ = 21; stageTime_ = now; break;
+    case 21:
+        if (!player.IsReady() && elapsed < 12000) return;
+        Expect(player.IsReady() && !player.IsPaused(), "continue playing remains active under the covering window");
+        app_.ReceiveCommand(L"coverage\n2");
+        app_.ReceiveCommand(L"stop");
+        Expect(resourcesReleased() && !app_.autoUnloaded_ && app_.settings_.active.empty(),
+            "manual stop while unloaded clears the automatic restore selection");
+        ShowWindow(fullscreen_, SW_MINIMIZE);
+        stage_ = 22; stageTime_ = now; break;
+    case 22:
+        if (elapsed < 1200) return;
+        app_.RefreshPolicy();
+        Expect(resourcesReleased() && app_.settings_.active.empty(), "returning to the desktop does not undo manual stop");
+        app_.ReceiveCommand(L"coverage\n0");
+        app_.Apply(app_.options_.video);
+        stage_ = 23; stageTime_ = now; break;
+    case 23:
+        if (!player.IsReady() && elapsed < 12000) return;
+        Expect(player.IsReady() && !player.IsPaused(), "video can be applied again after manually stopping an unloaded wallpaper");
+        ShowWindow(fullscreen_, SW_HIDE);
+        PostMessageW(fullscreen_, WM_CLOSE, 0, 0); fullscreen_ = nullptr;
+        app_.settings_.pauseFullscreen = false; app_.RefreshPolicy();
+        report_ << "MEASUREMENT_START PID=" << GetCurrentProcessId() << '\n'; report_.flush();
+        cpuBefore_ = ProcessCpu(); sampleBefore_ = now;
+        stage_ = 6; stageTime_ = now; break;
+    case 6:
+        if (elapsed >= 1500 && !captured_) {
+            captured_ = true;
+            Capture(nullptr, directory_ / L"desktop.png");
+            const auto hit = WindowFromPoint({GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2});
+            report_ << "Desktop center input target: " << Utf8(WindowClass(hit)) << '\n';
+            Expect(hit != app_.wallpaper_, "desktop receives pointer input above wallpaper");
+            HDC screen = GetDC(nullptr);
+            int colored{};
+            for (int i = 1; i <= 5; ++i) {
+                const COLORREF pixel = GetPixel(screen, GetSystemMetrics(SM_CXSCREEN) * i / 6, GetSystemMetrics(SM_CYSCREEN) / 3);
+                if (pixel != CLR_INVALID && GetRValue(pixel) + GetGValue(pixel) + GetBValue(pixel) > 100) ++colored;
+            }
+            ReleaseDC(nullptr, screen);
+            Expect(colored >= 3, "video color bars are visible on actual desktop capture");
+        }
+        if (elapsed < 10000) return;
+        {
+            PROCESS_MEMORY_COUNTERS_EX memory{};
+            memory.cb = sizeof(memory);
+            CheckWin(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)), L"读取内存占用失败");
+            const double cpu = static_cast<double>(ProcessCpu() - cpuBefore_) /
+                (static_cast<double>(now - sampleBefore_) * 10000.0 * GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)) * 100.0;
+            report_ << "Measurement: 1080p30 H.264, UI closed, 10 seconds\n"
+                << "CPU percent (all logical CPUs): " << cpu << '\n'
+                << "Working set MiB: " << static_cast<double>(memory.WorkingSetSize) / 1048576 << '\n'
+                << "Private commit MiB: " << static_cast<double>(memory.PrivateUsage) / 1048576 << '\n';
+        }
+        Expect(player.IsReady() && !player.IsPaused(), "wallpaper keeps playing with UI closed");
+        if (desktopToggled_) { ToggleDesktop(); desktopToggled_ = false; }
+        Check(player.engine_->SetCurrentTime(player.Duration() - 0.5), L"测试循环定位失败");
+        stage_ = 7; stageTime_ = now; break;
+    case 7:
+        if (elapsed < 1800) return;
+        Expect(player.Time() < 3 && !player.IsPaused(), "video loops from end back to start");
+        SendMessageW(app_.controller_, app_.taskbarCreated_, 0, 0);
+        stage_ = 8; stageTime_ = now; break;
+    case 8:
+        if (elapsed < 3500) return;
+        if (!player.IsReady() && elapsed < 12000) return;
+        Expect(player.IsReady() && app_.lastError_.empty(), "taskbar recreation notification restores wallpaper");
+        app_.PublishStatus();
+        Expect(IsFile(app_.dataDirectory_ / L"status.json"), "status snapshot remains available after desktop recovery");
+        {
+            const auto paused = player.paused_;
+            Check(player.engine_->Shutdown(), L"准备媒体设备失效测试失败");
+            bool rejected{};
+            try { player.SetPaused(!paused); } catch (const Failure&) { rejected = true; }
+            Expect(rejected && player.paused_ == paused,
+                "a failed media pause does not cache a successful transition");
+        }
+        app_.Stop();
+        Expect(!app_.wallpaper_ && app_.settings_.active.empty(), "stop removes desktop video and clears restore state");
+        {
+            const auto bad = directory_ / L"invalid.mp4";
+            std::ofstream out(bad, std::ios::binary); out << "this is not a video"; out.close();
+            app_.Import({bad});
+        }
+        stage_ = 9; stageTime_ = now; break;
+    case 9:
+        if (app_.lastError_.empty() && elapsed < 12000) return;
+        Expect(!app_.lastError_.empty() && !app_.wallpaper_, "unsupported media reports error and releases wallpaper");
+        ToggleDesktop(); desktopToggled_ = true;
+        app_.ReceiveCommand(L"coverage\n2");
+        app_.Apply(app_.options_.video);
+        stage_ = 30; stageTime_ = now; break;
+    case 30:
+        if ((!player.IsReady() || app_.autoUnloaded_) && elapsed < 12000) return;
+        Expect(player.IsReady() && !app_.autoUnloaded_, "fullscreen mode suite starts with desktop video playing");
+        LaunchCoverageProbe();
+        stage_ = 31; stageTime_ = now; break;
+    case 31:
+        if (elapsed < 800) return;
+        {
+            const auto className = std::wstring(L"Wallpaper.Test.Coverage.") + CoverageProbeName(coverageMode_);
+            fullscreen_ = FindWindowW(className.c_str(), nullptr);
+        }
+        if (!fullscreen_ && elapsed < 6000) return;
+        if (!fullscreen_) { Expect(false, "fullscreen mode probe opens"); Finish(); return; }
+        SetWindowPos(fullscreen_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetForegroundWindow(fullscreen_);
+        {
+            RECT bounds{}; GetWindowRect(fullscreen_, &bounds);
+            SetCursorPos(bounds.left + 200, bounds.top + 100);
+            INPUT click[2]{}; click[0].type = click[1].type = INPUT_MOUSE;
+            click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            SendInput(2, click, sizeof(INPUT));
+            SetCursorPos(originalCursor_.x, originalCursor_.y);
+        }
+        SetWindowPos(fullscreen_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        {
+            DWORD_PTR result{};
+            const bool entered = SendMessageTimeoutW(fullscreen_, MsgProbeEnter, 0, 0, SMTO_ABORTIFHUNG, 5000, &result) && result;
+            Expect(entered, "D3D fullscreen mode probe enters requested mode");
+            if (!entered) { Finish(); return; }
+        }
+        stage_ = 32; stageTime_ = now; break;
+    case 32:
+        if (elapsed < 1800) return;
+        {
+            DWORD_PTR flags{};
+            const bool responsive = SendMessageTimeoutW(fullscreen_, MsgProbeState, 0, 0, SMTO_ABORTIFHUNG, 1000, &flags) != 0;
+            QUERY_USER_NOTIFICATION_STATE notification{};
+            const HRESULT queried = SHQueryUserNotificationState(&notification);
+            report_ << "DXGI probe flags: " << flags << ", shell notification state: "
+                << (SUCCEEDED(queried) ? static_cast<int>(notification) : -1) << '\n';
+            Expect(responsive && (flags & ProbeReady) && (flags & ProbePresented) && !(flags & ProbeFailed),
+                "fullscreen probe presents real Direct3D frames");
+            if (coverageMode_ == CoverageProbeMode::Exclusive) {
+                Expect((flags & ProbeExclusive) && !(flags & ProbeWindowed),
+                    "DXGI GetFullscreenState confirms fullscreen on the primary output");
+            } else {
+                Expect((flags & ProbeWindowed) && !(flags & ProbeExclusive),
+                    "windowed fullscreen probe remains a windowed DXGI swapchain");
+            }
+            if (coverageMode_ == CoverageProbeMode::Windowed || coverageMode_ == CoverageProbeMode::WorkArea)
+                Expect(!IsZoomed(fullscreen_), "coverage does not require a maximized window flag");
+        }
+        Expect(GetDesktopCoverage(GetCurrentProcessId()) != DesktopCoverage::None,
+            "fullscreen mode covers the primary desktop");
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "fullscreen mode automatically releases all wallpaper playback resources");
+        stage_ = 33; stageTime_ = now; break;
+    case 33:
+        if (elapsed < 1000) return;
+        Expect(app_.autoUnloaded_ && resourcesReleased(), "fullscreen mode keeps playback resources released across policy ticks");
+        {
+            DWORD_PTR result{};
+            const bool left = SendMessageTimeoutW(fullscreen_, MsgProbeLeave, 0, 0, SMTO_ABORTIFHUNG, 5000, &result) && result;
+            Expect(left, "fullscreen mode exits back to an ordinary window");
+        }
+        stage_ = 34; stageTime_ = now; break;
+    case 34:
+        if ((!player.IsReady() || app_.autoUnloaded_) && elapsed < 12000) return;
+        Expect(player.IsReady() && !player.IsPaused() && !app_.autoUnloaded_ && app_.lastError_.empty(),
+            "leaving fullscreen mode automatically reloads and resumes the selected video");
+        if (fullscreen_) { PostMessageW(fullscreen_, WM_CLOSE, 0, 0); fullscreen_ = nullptr; }
+        coverageMode_ = static_cast<CoverageProbeMode>(static_cast<int>(coverageMode_) + 1);
+        if (coverageMode_ == CoverageProbeMode::Count) { Finish(); return; }
+        stage_ = 30; stageTime_ = now; break;
+    default: break;
+    }
+}
+}

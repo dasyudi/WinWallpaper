@@ -1,0 +1,80 @@
+# 动态壁纸 0.2.6
+
+Windows 11 上的本地视频动态壁纸软件，尚未指定产品名称。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。首版支持主显示器。
+
+## 使用
+
+1. 将便携包解压到一个固定位置，双击 `Wallpaper.exe`。
+2. 点击“导入视频”，或把本地视频拖进窗口。首个导入的视频会直接应用为桌面壁纸。
+3. 可以选择填充、适应或拉伸，切换静音，暂停或停止播放。
+4. 关闭管理窗口后，视频继续运行；在系统托盘中点击托盘图标可重新打开。
+5. 右键托盘图标，选择“退出”，停止视频并退出程序。原来的静态壁纸仍由 Windows 保留。
+
+升级版本前，先从托盘退出旧版核心，再运行新版目录中的 `Wallpaper.exe`。界面与核心会核对版本，不混用不同版本的文件。
+
+## 视频与数据保存位置
+
+导入视频时，软件只记录原视频的绝对路径，不会复制、移动或上传视频。视频仍保存在原来的文件夹，不会额外保存一份副本。
+
+视频库列表、当前壁纸和播放偏好保存在 `%LOCALAPPDATA%\DynamicWallpaper\settings.ini`，通常对应 `C:\Users\<用户名>\AppData\Local\DynamicWallpaper\settings.ini`。
+
+“从视频库移除”仅移除列表记录，不会删除原视频。移动或重命名原文件后，需要从新位置重新导入；删除原文件后，软件将无法再加载该视频。
+
+## 功能
+
+- 本地导入与拖放，最多保存 100 条视频记录。
+- 默认静音和循环播放，可切换声音。
+- “播放设置 → 窗口覆盖时”可选择继续播放、暂停或停止并释放资源，适用于主屏上的窗口化全屏、无边框全屏、应用全屏、Direct3D 独占全屏，以及铺满桌面工作区的窗口。升级后保留原来的暂停偏好。
+- 选择释放资源时，卸载视频引擎、显卡设备和合成资源，保留托盘与窗口检测；重新显示桌面时重新加载并从头播放。手动暂停时暂不重新加载；手动停止后不再自动恢复。
+- 锁屏、显示器关闭和系统挂起时暂停；恢复时保留手动暂停状态。
+- 可选开机启动。勾选后写入当前用户的 Windows 启动项，取消勾选后移除。
+- 保存视频列表、当前壁纸、显示方式和暂停偏好。
+- 每次重新打开窗口使用默认 1160×800 尺寸；屏幕可用区域不足时缩小，不保存上次窗口大小。
+- 收到任务栏重新创建通知或视频设备丢失事件后，尝试重新连接桌面。
+- 管理窗口关闭后退出 WinUI/.NET 界面进程，原生播放核心继续运行；后台无逐帧 UI 刷新或自建视频渲染轮询。
+
+## 视频格式与系统
+
+支持 Windows 11 x64，使用主显示器。优先使用 H.264 编码的 MP4。
+
+可以导入 `.mp4`、`.m4v`、`.mov`、`.mkv`、`.wmv`、`.avi`、`.webm`。能否播放取决于文件内的编码以及 Windows 已安装的媒体解码器；扩展名本身不能保证兼容。HEVC 等格式可能需要系统提供对应解码器。无法播放时会显示错误，并释放壁纸窗口。
+
+程序使用 D3D11 硬件设备，并把该设备交给 Media Foundation。具体视频是否使用显卡解码，由硬件、驱动、系统解码器和视频编码共同决定。使用任务管理器的 GPU“Video Decode”引擎可以核对。
+
+播放核心静态链接 MSVC 运行库。管理界面依赖系统已安装的 [微软 .NET 10 x64 运行时](https://dotnet.microsoft.com/download/dotnet/10.0) 和 [Windows App Runtime 2.7 x64](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)，当前压缩包不包含这两个系统运行时。运行时不调用 FFmpeg。Windows N 版本需要微软媒体功能包。设置保存在 `%LOCALAPPDATA%\DynamicWallpaper\settings.ini`。
+
+## 构建
+
+工具：微软 Visual Studio Build Tools 2026，MSVC v145（本机 14.50），Windows SDK 10.0.26100 或更新版本，[.NET SDK 10](https://dotnet.microsoft.com/download/dotnet/10.0)，PowerShell。NuGet 依赖还原到项目的 `.packages` 目录。
+
+官方下载：[Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/)、[Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/)。
+
+```powershell
+.\build.ps1
+.\package.ps1
+```
+
+脚本通过已安装的微软 `vswhere.exe` 定位 MSBuild。程序输出位于 `build\Release\application`，发布压缩包位于 `dist`。需要完整解压应用目录。
+
+## 测试
+
+```powershell
+.\test.ps1
+```
+
+额外使用本机安装的 [FFmpeg](https://ffmpeg.org/download.html) 生成 1080p30 H.264/AAC 测试视频。测试会短暂激活管理窗口、显示全屏探针并切换到桌面，包含 D3D11 实际呈现及 DXGI 独占全屏状态检查，结束后恢复原窗口；测试使用独立设置目录，不启用开机启动。
+
+原生报告输出到 `artifacts\smoke`，WinUI 控件、通信及主题截图检查输出到 `artifacts\winui-test`。屏幕截图仅保存在本机，不随便携包打包。测试范围、测量条件及待人工确认项见 `TESTING.md`。
+
+## 命令行
+
+```powershell
+.\Wallpaper.Core.exe --tray     # 在托盘启动；没有视频时显示管理窗口
+.\Wallpaper.Core.exe --pause    # 手动暂停已运行的实例
+.\Wallpaper.Core.exe --resume   # 取消手动暂停，仍服从锁屏等暂停条件
+.\Wallpaper.Core.exe --quit     # 退出已运行的实例
+```
+
+## 当前范围
+
+首版不包含多屏配置、网页壁纸、场景编辑器或在线素材库。桌面嵌入涉及 Explorer 的内部窗口结构，Windows 大版本升级后需要重新验证。

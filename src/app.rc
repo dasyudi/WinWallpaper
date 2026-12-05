@@ -1,0 +1,27 @@
+#include <windows.h>
+#pragma code_page(65001)
+1 VERSIONINFO
+ FILEVERSION 0,2,6,0
+ PRODUCTVERSION 0,2,6,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404b0"
+  BEGIN
+   VALUE "FileDescription", "动态壁纸"
+   VALUE "FileVersion", "0.2.6"
+   VALUE "InternalName", "Wallpaper"
+   VALUE "OriginalFilename", "Wallpaper.Core.exe"
+   VALUE "ProductName", "动态壁纸"
+   VALUE "ProductVersion", "0.2.6"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x804, 1200
+ END
+END

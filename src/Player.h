@@ -1,0 +1,53 @@
+#pragma once
+#include "Common.h"
+#include "Settings.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfmediaengine.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <dcomp.h>
+
+namespace qj {
+class MediaNotify;
+class Player {
+public:
+    friend class SmokeTest;
+    Player();
+    ~Player();
+    Player(const Player&) = delete;
+    Player& operator=(const Player&) = delete;
+    void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit);
+    void Ready();
+    void Resize();
+    void SetPaused(bool paused);
+    void SetMuted(bool muted);
+    void SetFit(FitMode fit);
+    void Close();
+    bool IsReady() const { return ready_; }
+    bool IsPaused() const { return !engine_ || engine_->IsPaused(); }
+    bool IsMuted() const { return engine_ && engine_->GetMuted(); }
+    double Time() const { return engine_ ? engine_->GetCurrentTime() : 0; }
+    double Duration() const { return engine_ ? engine_->GetDuration() : 0; }
+    bool Loops() const { return engine_ && engine_->GetLoop(); }
+    UINT Width() const { return width_; }
+    UINT Height() const { return height_; }
+    std::wstring AdapterName() const { return adapterName_; }
+private:
+    HWND window_{};
+    bool ready_{}, paused_{};
+    DWORD width_{}, height_{};
+    FitMode fit_{};
+    HANDLE surfaceHandle_{};
+    std::wstring adapterName_;
+    ComPtr<ID3D11Device> device_;
+    ComPtr<IMFDXGIDeviceManager> manager_;
+    ComPtr<IMFMediaEngine> engine_;
+    ComPtr<IMFMediaEngineEx> extended_;
+    ComPtr<MediaNotify> notify_;
+    ComPtr<IDCompositionDevice> composition_;
+    ComPtr<IDCompositionTarget> target_;
+    ComPtr<IDCompositionVisual> visual_;
+    ComPtr<IUnknown> surface_;
+};
+}
