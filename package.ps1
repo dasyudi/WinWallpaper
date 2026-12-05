@@ -8,11 +8,36 @@ foreach ($executable in @('WinWallpaper.exe', 'WinWallpaper.Core.exe')) {
     if ($actual -ne $Version) { throw "$executable 的版本为 $actual，与发布版本 $Version 不一致。" }
 }
 $output = Join-Path $PSScriptRoot "dist\WinWallpaper-$Version-win-x64"
+$manifest = Get-Content -LiteralPath (Join-Path $application 'WinWallpaper.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$target = $manifest.targets.PSObject.Properties[$manifest.runtimeTarget.name].Value
+if (-not $target) { throw '无法读取应用运行依赖清单。' }
+$files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($name in @('WinWallpaper.exe', 'WinWallpaper.Core.exe', 'WinWallpaper.deps.json', 'WinWallpaper.runtimeconfig.json', 'WinWallpaper.pri')) {
+    $null = $files.Add($name)
+}
+foreach ($library in $target.PSObject.Properties.Value) {
+    foreach ($kind in @('runtime', 'native')) {
+        foreach ($asset in $library.$kind.PSObject.Properties) {
+            $null = $files.Add([IO.Path]::GetFileName($asset.Name))
+        }
+    }
+    foreach ($asset in $library.runtimeTargets.PSObject.Properties) {
+        if ($asset.Value.rid -eq 'win-x64') { $null = $files.Add([IO.Path]::GetFileName($asset.Name)) }
+    }
+}
+foreach ($name in $files) {
+    if (-not (Test-Path -LiteralPath (Join-Path $application $name) -PathType Leaf)) { throw "缺少运行文件：$name" }
+}
 New-Item -ItemType Directory -Path $output -Force | Out-Null
-Get-ChildItem -LiteralPath $application -File | Where-Object Extension -ne '.pdb' | Copy-Item -Destination $output -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $output -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TESTING.md') -Destination $output -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md') -Destination $output -Force
+$resolvedOutput = (Resolve-Path -LiteralPath $output).Path
+$distRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'dist')).Path
+if ($resolvedOutput -ne (Join-Path $distRoot "WinWallpaper-$Version-win-x64") -or
+    ((Get-Item -LiteralPath $output -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '发布目录路径检查失败。' }
+if (Get-ChildItem -LiteralPath $output -Directory -Force) { throw '发布目录包含非预期子目录，请使用空的发布目录。' }
+# Copy only declared runtime assets; discard leftovers from older packages.
+foreach ($name in $files) { Copy-Item -LiteralPath (Join-Path $application $name) -Destination $output -Force }
+Get-ChildItem -LiteralPath $output -File -Force | Where-Object { -not $files.Contains($_.Name) } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
 $archive = "$output.zip"
 Compress-Archive -LiteralPath $output -DestinationPath $archive -Force
 $hash = Get-FileHash -LiteralPath $archive -Algorithm SHA256

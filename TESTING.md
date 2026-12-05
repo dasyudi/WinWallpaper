@@ -4,6 +4,8 @@
 
 产品名称统一为 WinWallpaper。管理界面入口为 `WinWallpaper.exe`，原生核心为 `WinWallpaper.Core.exe`；保留原有设置目录和单实例标识，沿用现有视频库与偏好。
 
+便携包按生成的 `.deps.json` 运行依赖清单及应用入口、资源和运行配置打包。移除 README、CHANGELOG、TESTING 和未声明为运行依赖的 `Microsoft.Web.WebView2.Core.dll` 后，从 37 个文件减少到 33 个；从精简包解压目录运行 WinUI 集成检查，29 项通过，确认导入、视频播放、缩略图、设置及资源释放流程。报告位于 `artifacts/portable-cleanup/ui-test`。
+
 本轮使用已安装的 Windows PowerShell、MSVC/MSBuild、.NET SDK、Windows SDK 和 FFmpeg。原生集成检查 **126 项通过**，WinUI 集成检查 **29 项通过**；C++ `/analyze` 检查 **0 警告、0 错误**。Release 构建通过。
 
 通过 `dotnet list package --vulnerable --include-transitive --no-restore --format json` 查询 nuget.org，当前直接和传递依赖未报告已知漏洞。该结果针对 NuGet 公告数据库，不覆盖 Windows 媒体组件、系统运行时或显卡驱动的补丁状态。
