@@ -21,7 +21,7 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)build\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)build\obj\Wallpaper.Core\$(Configuration)\</IntDir>
-    <TargetName>Wallpaper.Core</TargetName>
+    <TargetName>WinWallpaper.Core</TargetName>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <ItemDefinitionGroup>

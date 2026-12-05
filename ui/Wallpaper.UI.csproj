@@ -4,7 +4,10 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>Wallpaper.UI</RootNamespace>
-    <AssemblyName>Wallpaper</AssemblyName>
+    <AssemblyName>WinWallpaper</AssemblyName>
+    <Product>WinWallpaper</Product>
+    <Title>WinWallpaper</Title>
+    <Description>Windows 11 本地视频动态壁纸</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>

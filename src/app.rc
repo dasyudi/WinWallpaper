@@ -12,11 +12,11 @@ BEGIN
  BEGIN
   BLOCK "080404b0"
   BEGIN
-   VALUE "FileDescription", "动态壁纸"
+   VALUE "FileDescription", "WinWallpaper"
    VALUE "FileVersion", "0.1.0"
-   VALUE "InternalName", "Wallpaper"
-   VALUE "OriginalFilename", "Wallpaper.Core.exe"
-   VALUE "ProductName", "动态壁纸"
+   VALUE "InternalName", "WinWallpaper.Core"
+   VALUE "OriginalFilename", "WinWallpaper.Core.exe"
+   VALUE "ProductName", "WinWallpaper"
    VALUE "ProductVersion", "0.1.0"
   END
  END

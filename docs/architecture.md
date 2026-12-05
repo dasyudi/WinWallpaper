@@ -2,7 +2,7 @@
 
 ## 运行结构
 
-`Wallpaper.exe` 是 WinUI 3 / Windows App SDK 2.7.0 的 C#/.NET 10 管理界面。`Wallpaper.Core.exe` 是 C++ 原生播放核心，包含隐藏控制窗口和嵌入 Explorer 的壁纸子窗口。关闭管理界面后前端进程退出，核心继续处理托盘、媒体回调、电源通知和每秒一次的前台状态检测。
+`WinWallpaper.exe` 是 WinUI 3 / Windows App SDK 2.7.0 的 C#/.NET 10 管理界面。`WinWallpaper.Core.exe` 是 C++ 原生播放核心，包含隐藏控制窗口和嵌入 Explorer 的壁纸子窗口。关闭管理界面后前端进程退出，核心继续处理托盘、媒体回调、电源通知和每秒一次的前台状态检测。
 
 前端通过同一用户会话中的 WM_COPYDATA 发送有界 UTF-16 命令。`Protocol.cpp` 负责报文及参数校验，`AppIpc.cpp` 负责分派与状态快照，`App.cpp` 负责播放生命周期、桌面通知和托盘。所有命令在执行前检查内嵌 NUL、终止字符、长度、参数数量和枚举范围。导入最多接受 100 个路径，不对超量报文执行文件操作。
 

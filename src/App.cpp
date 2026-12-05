@@ -87,7 +87,7 @@ void App::ShowLibrary() {
     if (HWND window = Library()) {
         ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(window); return;
     }
-    const auto executable = ExePath().parent_path() / L"Wallpaper.exe";
+    const auto executable = ExePath().parent_path() / L"WinWallpaper.exe";
     if (!IsFile(executable)) throw Failure(L"未找到 WinUI 管理界面，请将新版便携包完整解压", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
     auto command = L"\"" + executable.wstring() + L"\"";
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};
@@ -149,7 +149,7 @@ void App::OpenWallpaper() {
     if (!IsFile(settings_.active)) throw Failure(L"找不到原视频，请重新导入：" + settings_.active.wstring(), HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
     const auto target = FindDesktop();
     wallpaper_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT,
-        WallpaperClass, L"动态壁纸 · 视频背景", WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+        WallpaperClass, L"WinWallpaper · 视频背景", WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
         target.bounds.left, target.bounds.top, target.bounds.right - target.bounds.left, target.bounds.bottom - target.bounds.top,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
     CheckWin(wallpaper_ != nullptr, L"创建壁纸窗口失败");
@@ -229,7 +229,7 @@ void App::Balloon(const std::wstring& message, bool error) {
 }
 void App::TrayMenu() {
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, IdLibrary, L"打开动态壁纸");
+    AppendMenuW(menu, MF_STRING, IdLibrary, L"打开 WinWallpaper");
     AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdPause, policy_.manual ? L"恢复播放" : L"暂停播放");
     AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdStop, L"停止壁纸");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); AppendMenuW(menu, MF_STRING, IdExit, L"退出");

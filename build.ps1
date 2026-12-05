@@ -19,5 +19,5 @@ if ($LASTEXITCODE -ne 0) { throw 'WinUI 项目依赖还原失败。' }
 $application = Join-Path $PSScriptRoot "build\$Configuration\application"
 & $dotnet publish $uiProject --no-restore -c $Configuration -p:Platform=x64 --self-contained false -o $application --verbosity minimal
 if ($LASTEXITCODE -ne 0) { throw 'WinUI 3 编译失败。' }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build\$Configuration\Wallpaper.Core.exe") -Destination $application -Force
-Write-Output (Join-Path $application 'Wallpaper.exe')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build\$Configuration\WinWallpaper.Core.exe") -Destination $application -Force
+Write-Output (Join-Path $application 'WinWallpaper.exe')

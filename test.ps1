@@ -13,7 +13,7 @@ if (Test-Path -LiteralPath $gpuReport) { Remove-Item -LiteralPath $gpuReport -Fo
 & ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 8 -c:v libx264 -preset ultrafast -crf 25 -pix_fmt yuv420p -c:a aac -movflags +faststart -y $video
 if ($LASTEXITCODE -ne 0) { throw '生成测试视频失败。' }
 $processArgs = @('--smoke-test', ('"' + $video + '"'), '--output', ('"' + $reportDirectory + '"'))
-$process = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\Wallpaper.Core.exe') -ArgumentList $processArgs -PassThru -WindowStyle Hidden
+$process = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe') -ArgumentList $processArgs -PassThru -WindowStyle Hidden
 $gpuCollected = $false
 $deadline = (Get-Date).AddSeconds(160)
 $report = Join-Path $reportDirectory 'smoke-test.txt'
@@ -37,14 +37,14 @@ Get-Content -LiteralPath $report -Encoding UTF8
 if ($process.ExitCode -ne 0) { throw "测试失败：$($process.ExitCode)" }
 $uiReport = Join-Path $artifactDirectory 'winui-test'
 $uiArgs = @('--ui-test', ('"' + $uiReport + '"'), ('"' + $video + '"'))
-$ui = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\application\Wallpaper.exe') -ArgumentList $uiArgs -PassThru -WindowStyle Hidden
+$ui = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\application\WinWallpaper.exe') -ArgumentList $uiArgs -PassThru -WindowStyle Hidden
 try {
     if (-not $ui.WaitForExit(60000)) { throw "WinUI 测试超时，进程 ID：$($ui.Id)" }
     Get-Content -LiteralPath (Join-Path $uiReport 'ui-test.txt') -Encoding UTF8
     if ($ui.ExitCode -ne 0) { throw "WinUI 测试失败：$($ui.ExitCode)" }
 } finally {
     # Limit cleanup to helpers created by this test UI, at this exact executable path.
-    $corePath = Join-Path $PSScriptRoot 'build\Release\application\Wallpaper.Core.exe'
+    $corePath = Join-Path $PSScriptRoot 'build\Release\application\WinWallpaper.Core.exe'
     $helpers = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($ui.Id)" -ErrorAction SilentlyContinue |
         Where-Object { $_.ExecutablePath -eq $corePath -and $_.CreationDate -ge $ui.StartTime }
     if (-not $ui.HasExited) { $ui.Kill(); $null = $ui.WaitForExit(5000) }

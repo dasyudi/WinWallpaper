@@ -13,7 +13,7 @@
 namespace qj {
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
-inline constexpr wchar_t AppName[] = L"动态壁纸";
+inline constexpr wchar_t AppName[] = L"WinWallpaper";
 inline constexpr wchar_t ControllerClass[] = L"Wallpaper.Controller";
 inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";

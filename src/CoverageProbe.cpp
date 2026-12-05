@@ -134,7 +134,7 @@ int RunCoverageProbe(CoverageProbeMode mode) {
     cls.lpfnWndProc = WindowProc; cls.lpszClassName = className.c_str(); cls.hInstance = GetModuleHandleW(nullptr);
     cls.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     if (!RegisterClassW(&cls)) return 1;
-    const HWND window = CreateWindowExW(0, cls.lpszClassName, L"动态壁纸 · 全屏模式验证", WS_OVERLAPPEDWINDOW,
+    const HWND window = CreateWindowExW(0, cls.lpszClassName, L"WinWallpaper · 全屏模式验证", WS_OVERLAPPEDWINDOW,
         probe.primary.rcMonitor.left + 80, probe.primary.rcMonitor.top + 80, 800, 500,
         nullptr, nullptr, cls.hInstance, &probe);
     if (!window) return 1;

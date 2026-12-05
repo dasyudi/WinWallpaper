@@ -100,7 +100,7 @@ internal sealed class CoreClient
     {
         if (window == 0) window = EnsureCore();
         if (SendMessageTimeout(window, SnapshotMessage, 0, 0, 0x0002, 5000, out var result) == 0 || result != 1)
-            throw new IOException("无法读取播放器状态，请重新打开动态壁纸。");
+            throw new IOException("无法读取播放器状态，请重新打开 WinWallpaper。");
         using var file = new FileStream(Path.Combine(directory, "status.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length is <= 0 or > MaxSnapshotBytes) throw new IOException("播放器状态文件大小无效。");
         var state = JsonSerializer.Deserialize<CoreState>(file) ?? throw new IOException("播放器状态不可用。");
@@ -113,7 +113,7 @@ internal sealed class CoreClient
         if (state.Version != ExpectedVersion)
             throw new IOException($"正在运行的播放器版本为 {state.Version}，当前界面版本为 {ExpectedVersion}。请从托盘退出旧版本，再打开当前版本。");
         if (state.Protocol != 1 || processId == 0 || state.ProcessId != processId)
-            throw new IOException("播放器状态与当前进程不匹配，请重新打开动态壁纸。");
+            throw new IOException("播放器状态与当前进程不匹配，请重新打开 WinWallpaper。");
         static bool ValidPath(string? path) => !string.IsNullOrEmpty(path) && path.Length <= 32767 &&
             !path.Any(char.IsControl) && Path.IsPathFullyQualified(path);
         if (state.Videos is null || state.Videos.Length > 100 || state.Videos.Any(path => !ValidPath(path)) ||
@@ -134,8 +134,8 @@ internal sealed class CoreClient
             connected = true;
             return window;
         }
-        if (connected) throw new IOException("播放器已退出，请重新打开动态壁纸。");
-        var executable = Path.Combine(AppContext.BaseDirectory, "Wallpaper.Core.exe");
+        if (connected) throw new IOException("播放器已退出，请重新打开 WinWallpaper。");
+        var executable = Path.Combine(AppContext.BaseDirectory, "WinWallpaper.Core.exe");
         if (!File.Exists(executable)) throw new FileNotFoundException("未找到播放器，请将便携包完整解压后运行。", executable);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--background");

@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         async Task Capture(string filename)
         {
             await Task.Delay(500);
-            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Wallpaper.Core.exe"))
+            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.Core.exe"))
                 { UseShellExecute = false, CreateNoWindow = true };
             start.ArgumentList.Add("--capture-window");
             start.ArgumentList.Add(Environment.ProcessId.ToString());

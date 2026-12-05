@@ -1,16 +1,16 @@
-# 动态壁纸 0.1.0 正式版
+# WinWallpaper 0.1.0 正式版
 
-Windows 11 上的本地视频动态壁纸软件，尚未指定产品名称。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。首版支持主显示器。
+WinWallpaper 是 Windows 11 上的本地视频动态壁纸软件。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。首版支持主显示器。
 
 ## 使用
 
-1. 将便携包解压到一个固定位置，双击 `Wallpaper.exe`。
+1. 将便携包解压到一个固定位置，双击 `WinWallpaper.exe`。
 2. 点击“导入视频”，或把本地视频拖进窗口。首个导入的视频会直接应用为桌面壁纸。
 3. 可以选择填充、适应或拉伸，切换静音，暂停或停止播放。
 4. 关闭管理窗口后，视频继续运行；在系统托盘中点击托盘图标可重新打开。
 5. 右键托盘图标，选择“退出”，停止视频并退出程序。原来的静态壁纸仍由 Windows 保留。
 
-升级版本前，先从托盘退出旧版核心，再运行新版目录中的 `Wallpaper.exe`。界面与核心会核对版本，不混用不同版本的文件。
+升级版本前，先从托盘退出旧版核心，再运行新版目录中的 `WinWallpaper.exe`。界面与核心会核对版本，不混用不同版本的文件。
 
 ## 视频与数据保存位置
 
@@ -69,10 +69,10 @@ Windows 11 上的本地视频动态壁纸软件，尚未指定产品名称。管
 ## 命令行
 
 ```powershell
-.\Wallpaper.Core.exe --tray     # 在托盘启动；没有视频时显示管理窗口
-.\Wallpaper.Core.exe --pause    # 手动暂停已运行的实例
-.\Wallpaper.Core.exe --resume   # 取消手动暂停，仍服从锁屏等暂停条件
-.\Wallpaper.Core.exe --quit     # 退出已运行的实例
+.\WinWallpaper.Core.exe --tray     # 在托盘启动；没有视频时显示管理窗口
+.\WinWallpaper.Core.exe --pause    # 手动暂停已运行的实例
+.\WinWallpaper.Core.exe --resume   # 取消手动暂停，仍服从锁屏等暂停条件
+.\WinWallpaper.Core.exe --quit     # 退出已运行的实例
 ```
 
 ## 当前范围

@@ -86,7 +86,7 @@ int RunWindowProbe(bool maximized) {
     MONITORINFO primary{sizeof(primary)};
     if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary)) return 1;
     HWND window = CreateWindowExW(0, cls.lpszClassName,
-        maximized ? L"动态壁纸 · 最大化暂停测试" : L"动态壁纸 · 全屏暂停测试",
+        maximized ? L"WinWallpaper · 最大化暂停测试" : L"WinWallpaper · 全屏暂停测试",
         maximized ? WS_OVERLAPPEDWINDOW : WS_POPUP,
         primary.rcMonitor.left + (maximized ? 80 : 0), primary.rcMonitor.top + (maximized ? 80 : 0),
         maximized ? 800 : primary.rcMonitor.right - primary.rcMonitor.left,
@@ -140,7 +140,7 @@ int CaptureWindowForTest(DWORD process, const fs::path& path) {
 SmokeTest::SmokeTest(App& app, fs::path directory) : app_(app), directory_(std::move(directory)) {
     fs::create_directories(directory_);
     report_.open(directory_ / L"smoke-test.txt", std::ios::trunc);
-    report_ << "Wallpaper " << Utf8(Version) << " native integration test\n";
+    report_ << "WinWallpaper " << Utf8(Version) << " native integration test\n";
     originalForeground_ = GetForegroundWindow();
     GetCursorPos(&originalCursor_);
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);

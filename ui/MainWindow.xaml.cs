@@ -37,7 +37,7 @@ public sealed partial class MainWindow : Window
         timer.Tick += async (_, _) => await RefreshAsync();
         Root.Loaded += async (_, _) =>
         {
-            if (test is not null) { Title = "动态壁纸 · 界面测试"; await RunUiTestsAsync(test); }
+            if (test is not null) { Title = "WinWallpaper · 界面测试"; await RunUiTestsAsync(test); }
             else { await RefreshAsync(); if (!closing) timer.Start(); }
         };
         Closed += (_, _) => { closing = true; timer.Stop(); Application.Current.Exit(); };

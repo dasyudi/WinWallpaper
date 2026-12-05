@@ -35,7 +35,7 @@ public partial class App : Application
             instance = new Mutex(true, "Local\\DynamicWallpaper.UI", out var first);
             if (!first)
             {
-                var existing = FindWindow("WinUIDesktopWin32WindowClass", "动态壁纸");
+                var existing = FindWindow("WinUIDesktopWin32WindowClass", "WinWallpaper");
                 if (existing != 0) { ShowWindow(existing, 9); SetForegroundWindow(existing); }
                 Exit();
                 return;
