@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -68,6 +69,8 @@ public sealed partial class MainWindow
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
                 ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate,
                 "editing an inactive wallpaper targets its own path");
+            foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
+                CheckWallpaperMenuLayout(firstMenu, theme, Expect);
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
             Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");
@@ -81,6 +84,44 @@ public sealed partial class MainWindow
             Environment.ExitCode = 1;
         }
         finally { report.Flush(); Close(); }
+    }
+
+    private static void CheckWallpaperMenuLayout(MenuFlyout menu, ElementTheme theme, Action<bool, string> expect)
+    {
+        var submenu = (MenuFlyoutSubItem)menu.Items[2];
+        var mute = (ToggleMenuFlyoutItem)menu.Items[3];
+        var rows = menu.Items.Where(item => item is not MenuFlyoutSeparator).Concat(submenu.Items).ToArray();
+        foreach (var row in rows)
+        {
+            row.RequestedTheme = theme;
+            row.ApplyTemplate();
+        }
+        Grid Layout(Control control) => (Grid)VisualTreeHelper.GetChild(control, 0);
+        FrameworkElement Part(Control control, string part) => (FrameworkElement)Layout(control).FindName(part);
+        bool IsTrailing(Control control, string name)
+        {
+            var layout = Layout(control);
+            var marker = Part(control, name);
+            return Grid.GetColumn(marker) == layout.ColumnDefinitions.Count - 1 &&
+                layout.ColumnDefinitions[1].Width.IsStar &&
+                layout.ColumnDefinitions[^1].Width.Equals(Layout(mute).ColumnDefinitions[^1].Width) &&
+                marker.HorizontalAlignment == HorizontalAlignment.Center && marker.VerticalAlignment == VerticalAlignment.Center;
+        }
+
+        expect(rows.All(row => Grid.GetColumn(Part(row, "TextBlock")) == 1 &&
+            Part(row, "TextBlock").VerticalAlignment == VerticalAlignment.Center &&
+            Layout(row).Padding.Equals(Layout(mute).Padding) && Layout(row).MinHeight == Layout(mute).MinHeight),
+            $"{theme} wallpaper menu rows share label alignment, padding and minimum height");
+        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
+            submenu.Items.All(row => IsTrailing(row, "CheckGlyph")), $"{theme} all wallpaper checks share the trailing chevron column");
+        var choice = (RadioMenuFlyoutItem)submenu.Items[0];
+        var unselected = (RadioMenuFlyoutItem)submenu.Items[1];
+        expect(Part(mute, "CheckGlyph").Opacity == 1 && Part(choice, "CheckGlyph").Opacity == 1 &&
+            Part(unselected, "CheckGlyph").Opacity == 0, $"{theme} only checked options show a trailing check");
+        mute.IsChecked = false;
+        expect(Part(mute, "CheckGlyph").Opacity == 0 && IsTrailing(mute, "CheckGlyph"),
+            $"{theme} toggling mute hides the check while preserving its column");
+        mute.IsChecked = true;
     }
 
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
