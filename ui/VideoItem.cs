@@ -16,36 +16,50 @@ public sealed class VideoItem : INotifyPropertyChanged
     private string details;
     public string Details { get => details; private set { details = value; Changed(nameof(Details)); } }
     private bool active;
-    private Task? thumbnailLoading;
+    private readonly ThumbnailLoadRequest thumbnailRequest;
     public Visibility ActiveVisibility => active ? Visibility.Visible : Visibility.Collapsed;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public VideoItem(string path)
     {
         Path = path;
-        details = File.Exists(path) ? System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant() : "找不到原文件，可重新定位";
+        details = System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+        thumbnailRequest = new(LoadThumbnailCoreAsync);
     }
     public void SetActive(bool value)
     {
         if (active == value) return;
         active = value; Changed(nameof(ActiveVisibility));
     }
-    public Task LoadThumbnailAsync() => thumbnailLoading ??= LoadThumbnailCoreAsync();
+    public Task LoadThumbnailAsync(CancellationToken cancellationToken = default, bool force = false) =>
+        thumbnailRequest.LoadAsync(cancellationToken, force);
 
-    private async Task LoadThumbnailCoreAsync()
+    private async Task<bool> LoadThumbnailCoreAsync(CancellationToken cancellationToken)
     {
         try
         {
-            var file = await StorageFile.GetFileFromPathAsync(Path);
-            var properties = await file.GetBasicPropertiesAsync();
-            Details = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {properties.Size / 1048576.0:0.#} MB";
-            using var stream = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 480, ThumbnailOptions.UseCurrentScale);
-            if (stream is null) return;
-            var image = new BitmapImage();
-            await image.SetSourceAsync(stream);
+            var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
+            var properties = await file.GetBasicPropertiesAsync().AsTask(cancellationToken);
+            var details = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {properties.Size / 1048576.0:0.#} MB";
+            using var stream = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
+                .AsTask(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stream is null) { Details = details; return false; }
+            var image = new BitmapImage { DecodePixelWidth = 480 };
+            await image.SetSourceAsync(stream).AsTask(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            Details = details;
             Thumbnail = image;
+            return true;
         }
-        catch (Exception) { /* Unavailable codecs or moved source: keep the native placeholder. */ }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+                Details = error is FileNotFoundException or DirectoryNotFoundException
+                    ? "找不到原文件，可重新定位" : "缩略图暂不可用";
+            return false;
+        }
     }
     private void Changed(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }

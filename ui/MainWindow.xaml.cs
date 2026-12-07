@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Windowing;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -18,7 +19,8 @@ public sealed partial class MainWindow : Window
     private bool updating, refreshing, closing;
     private bool showingCoreError, errorVideoMissing;
     private string errorVideo = "";
-    private Task? thumbnailLoading;
+    private readonly ThumbnailWorkQueue thumbnailWork = new(2);
+    private readonly CancellationTokenSource thumbnailLifetime = new();
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800;
@@ -46,7 +48,7 @@ public sealed partial class MainWindow : Window
             if (test is not null) { Title = "WinWallpaper · 界面测试"; await RunUiTestsAsync(test); }
             else { await RefreshAsync(); if (!closing) timer.Start(); }
         };
-        Closed += (_, _) => { closing = true; timer.Stop(); Application.Current.Exit(); };
+        Closed += (_, _) => { closing = true; timer.Stop(); thumbnailLifetime.Cancel(); Application.Current.Exit(); };
     }
 
     private void UpdateCaptionColors()
@@ -107,7 +109,6 @@ public sealed partial class MainWindow : Window
                     videos.Add(item);
                 }
                 if (selected is not null && videos.Contains(selected)) VideosGrid.SelectedItem = selected;
-                _ = LoadThumbnailsAsync();
             }
             UpdateApplyButton();
             foreach (var item in videos) item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
@@ -124,33 +125,50 @@ public sealed partial class MainWindow : Window
         finally { updating = false; }
     }
 
-    private Task LoadThumbnailsAsync() => thumbnailLoading ??= LoadLibraryThumbnailsAsync();
-
-    private async Task LoadLibraryThumbnailsAsync()
+    private async Task LoadThumbnailsAsync()
     {
-        // Yield before assigning thumbnailLoading so synchronous completion cannot leave a stale task.
         await Task.Yield();
-        var loaded = new HashSet<VideoItem>();
+        if (closing || LibraryPage.Visibility != Visibility.Visible) return;
+        VideosGrid.UpdateLayout();
+        if (VideosGrid.ItemsPanelRoot is not ItemsWrapGrid panel || panel.FirstVisibleIndex < 0) return;
+        var pending = new List<Task>();
+        for (var index = panel.FirstVisibleIndex; index <= panel.LastVisibleIndex && index < videos.Count; ++index)
+        {
+            if (VideosGrid.ContainerFromIndex(index) is SelectorItem container)
+                pending.Add(LoadItemThumbnailAsync(videos[index], container));
+        }
+        await Task.WhenAll(pending);
+    }
+
+    private void VideosGrid_Loaded(object sender, RoutedEventArgs args) => _ = LoadThumbnailsAsync();
+
+    private void VideosGrid_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (closing || args.InRecycleQueue || args.Item is not VideoItem item) return;
+        if (args.Phase == 0) args.RegisterUpdateCallback(1, VideosGrid_ContainerContentChanging);
+        else _ = LoadItemThumbnailAsync(item, args.ItemContainer);
+    }
+
+    private async Task LoadItemThumbnailAsync(VideoItem item, SelectorItem? container = null, bool force = false)
+    {
         try
         {
-            while (!closing && videos.FirstOrDefault(item => !loaded.Contains(item)) is { } item)
-            {
-                loaded.Add(item);
-                await item.LoadThumbnailAsync();
-            }
-            if (!closing) await UpdateCurrentThumbnailAsync();
+            await thumbnailWork.RunAsync(token => item.LoadThumbnailAsync(token, force), thumbnailLifetime.Token,
+                () => !closing && videos.Contains(item) && (container is null ||
+                    LibraryPage.Visibility == Visibility.Visible && ReferenceEquals(container.Content, item)));
+            if (closing || !string.Equals(item.Path, thumbnailPath, StringComparison.OrdinalIgnoreCase)) return;
+            CurrentThumbnail.Source = item.Thumbnail;
+            CurrentPlaceholder.Visibility = item.Thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
         }
-        finally { thumbnailLoading = null; }
+        catch (OperationCanceledException) when (thumbnailLifetime.IsCancellationRequested) { }
+        catch (Exception error) { ShowError(error.Message); }
     }
     private async Task UpdateCurrentThumbnailAsync()
     {
         var path = thumbnailPath;
         var item = videos.FirstOrDefault(video => string.Equals(video.Path, path, StringComparison.OrdinalIgnoreCase));
         if (item is null) return;
-        if (item.Thumbnail is null) await item.LoadThumbnailAsync();
-        if (closing || path != thumbnailPath) return;
-        CurrentThumbnail.Source = item.Thumbnail;
-        CurrentPlaceholder.Visibility = item.Thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
+        await LoadItemThumbnailAsync(item);
     }
 
     private async Task SendAsync(string command, params string[] arguments)
@@ -325,6 +343,12 @@ public sealed partial class MainWindow : Window
     private async void ApplySelected_Click(object sender, RoutedEventArgs args) { if (VideosGrid.SelectedItem is VideoItem item) await SendAsync("apply", item.Path); }
     private async void ApplyItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("apply", path); }
     private async void RemoveItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("remove", path); }
+    private async void RefreshThumbnail_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is MenuFlyoutItem { Tag: string path } &&
+            videos.FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase)) is { } item)
+            await LoadItemThumbnailAsync(item, force: true);
+    }
     private async void Pause_Click(object sender, RoutedEventArgs args) => await SendAsync(state.ManualPaused ? "resume" : "pause");
     private async void Stop_Click(object sender, RoutedEventArgs args) => await SendAsync("stop");
     private async void Mute_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute", MuteToggle.IsOn ? "1" : "0"); }
@@ -345,5 +369,6 @@ public sealed partial class MainWindow : Window
         PlaybackPage.Visibility = page == "playback" ? Visibility.Visible : Visibility.Collapsed;
         PageHeading.Visibility = page == "playback" ? Visibility.Visible : Visibility.Collapsed;
         LibraryActions.Visibility = page == "library" ? Visibility.Visible : Visibility.Collapsed;
+        if (page == "library") _ = LoadThumbnailsAsync();
     }
 }

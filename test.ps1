@@ -1,5 +1,9 @@
-﻿param([switch]$SkipBuild)
+﻿param([switch]$SkipBuild, [switch]$Interactive)
 $ErrorActionPreference = 'Stop'
+if (-not $Interactive) {
+    & (Join-Path $PSScriptRoot 'test-background.ps1') -SkipBuild:$SkipBuild
+    return
+}
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     throw '测试需要已安装的 FFmpeg 7 或更新版本：https://ffmpeg.org/download.html'

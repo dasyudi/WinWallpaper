@@ -6,6 +6,7 @@
 #include <cmath>
 #include <shldisp.h>
 #include <commctrl.h>
+#include <functional>
 
 namespace qj {
 namespace {
@@ -217,7 +218,8 @@ SmokeTest::SmokeTest(App& app, fs::path directory) : app_(app), directory_(std::
     Expect(commandResult(L"mute\n1") == 1 && app_.lastCommandError_.empty(),
         "a valid command succeeds and clears the previous command error");
 }
-void SmokeTest::TestStartupRegistration() {
+namespace {
+void CheckStartupRegistration(const std::function<void(bool, const char*)>& Expect) {
     // Exercise real registry reads/writes under a unique non-startup key.
     struct TestRegistry {
         std::wstring path;
@@ -267,6 +269,33 @@ void SmokeTest::TestStartupRegistration() {
     SetStartupEnabled(false, registry.path.c_str());
     SetStartupEnabled(false, registry.path.c_str());
     Expect(state() == StartupState::Disabled, "disabling also removes an outdated or malformed startup entry");
+}
+}
+void SmokeTest::TestStartupRegistration() {
+    CheckStartupRegistration([this](bool condition, const char* name) { Expect(condition, name); });
+}
+int RunStartupTest(const fs::path& directory) {
+    std::ofstream report;
+    bool failed{};
+    try {
+        fs::create_directories(directory);
+        report.open(directory / L"startup-test.txt", std::ios::trunc);
+        if (!report) return 1;
+        report << "WinWallpaper " << Utf8(Version) << " background startup test\n";
+        CheckStartupRegistration([&](bool condition, const char* name) {
+            report << (condition ? "PASS " : "FAIL ") << name << '\n';
+            if (!condition) failed = true;
+        });
+    } catch (const Failure& error) {
+        report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n';
+        failed = true;
+    } catch (const std::exception&) {
+        report << "FAIL startup verification could not complete\n";
+        failed = true;
+    }
+    report << (failed ? "RESULT FAIL\n" : "RESULT PASS\n");
+    report.flush();
+    return failed || !report ? 1 : 0;
 }
 void SmokeTest::Expect(bool condition, const char* name) {
     report_ << (condition ? "PASS " : "FAIL ") << name << '\n';

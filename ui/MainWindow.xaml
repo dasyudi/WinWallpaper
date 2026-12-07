@@ -105,39 +105,39 @@
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <Grid><TextBlock Text="视频库" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" /><TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></Grid>
                         <Grid Grid.Row="1">
-                            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                                <GridView x:Name="VideosGrid" SelectionMode="Single" SelectionChanged="Video_SelectionChanged" Padding="0,0,0,12">
-                                    <GridView.Resources>
-                                        <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
-                                    </GridView.Resources>
-                                    <GridView.ItemContainerStyle>
-                                        <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
-                                            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                                            <Setter Property="Margin" Value="0,0,12,16" />
-                                            <Setter Property="Padding" Value="0" />
-                                            <Setter Property="CornerRadius" Value="8" />
-                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                            <Setter Property="VerticalContentAlignment" Value="Stretch" />
-                                        </Style>
-                                    </GridView.ItemContainerStyle>
-                                    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate></GridView.ItemsPanel>
-                                    <GridView.ItemTemplate>
-                                        <DataTemplate x:DataType="local:VideoItem">
-                                            <Border Width="242" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
-                                                <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8,8,0,0"><Grid><FontIcon Glyph="&#xE714;" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" /></Grid></Border>
-                                                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"><TextBlock Text="正在使用" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" /></Border>
-                                                    <StackPanel Grid.Row="1" Padding="14" Spacing="4">
-                                                        <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                                                        <TextBlock Text="{x:Bind Details, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                                    </StackPanel>
-                                                </Grid>
-                                                <Border.ContextFlyout><MenuFlyout><MenuFlyoutItem Text="应用为壁纸" Icon="Play" Click="ApplyItem_Click" Tag="{x:Bind Path}" /><MenuFlyoutSeparator /><MenuFlyoutItem Text="从视频库移除" Icon="Delete" Click="RemoveItem_Click" Tag="{x:Bind Path}" /></MenuFlyout></Border.ContextFlyout>
-                                            </Border>
-                                        </DataTemplate>
-                                    </GridView.ItemTemplate>
-                                </GridView>
-                            </ScrollViewer>
+                            <GridView x:Name="VideosGrid" SelectionMode="Single" SelectionChanged="Video_SelectionChanged" Padding="0,0,0,12"
+                                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                Loaded="VideosGrid_Loaded" ContainerContentChanging="VideosGrid_ContainerContentChanging">
+                                <GridView.Resources>
+                                    <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+                                </GridView.Resources>
+                                <GridView.ItemContainerStyle>
+                                    <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                                        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                                        <Setter Property="Margin" Value="0,0,12,16" />
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="CornerRadius" Value="8" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </GridView.ItemContainerStyle>
+                                <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate></GridView.ItemsPanel>
+                                <GridView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:VideoItem">
+                                        <Border Width="242" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                                            <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8,8,0,0"><Grid><FontIcon Glyph="&#xE714;" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" /></Grid></Border>
+                                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"><TextBlock Text="正在使用" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" /></Border>
+                                                <StackPanel Grid.Row="1" Padding="14" Spacing="4">
+                                                    <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind Details, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <Border.ContextFlyout><MenuFlyout><MenuFlyoutItem Text="应用为壁纸" Icon="Play" Click="ApplyItem_Click" Tag="{x:Bind Path}" /><MenuFlyoutItem Text="刷新缩略图" Icon="Refresh" Click="RefreshThumbnail_Click" Tag="{x:Bind Path}" /><MenuFlyoutSeparator /><MenuFlyoutItem Text="从视频库移除" Icon="Delete" Click="RemoveItem_Click" Tag="{x:Bind Path}" /></MenuFlyout></Border.ContextFlyout>
+                                        </Border>
+                                    </DataTemplate>
+                                </GridView.ItemTemplate>
+                            </GridView>
                             <Border x:Name="EmptyState" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" MinHeight="230">
                                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="24">
                                     <FontIcon Glyph="&#xE8B7;" FontSize="38" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />

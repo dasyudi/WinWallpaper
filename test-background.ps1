@@ -1,0 +1,26 @@
+﻿param([switch]$SkipBuild)
+$ErrorActionPreference = 'Stop'
+if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
+$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+if (-not (Test-Path -LiteralPath $dotnet)) { throw '需要已安装的微软 .NET SDK 10：https://dotnet.microsoft.com/download/dotnet/10.0' }
+$reports = Join-Path $PSScriptRoot 'artifacts\background'
+New-Item -ItemType Directory -Path $reports -Force | Out-Null
+[xml]$markup = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ui\MainWindow.xaml') -Raw -Encoding UTF8
+$grid = $markup.SelectSingleNode('//*[local-name()="GridView" and @*[local-name()="Name"]="VideosGrid"]')
+if (-not $grid -or $grid.SelectSingleNode('ancestor::*[local-name()="ScrollViewer"]') -or
+    -not $grid.SelectSingleNode('.//*[local-name()="ItemsWrapGrid"]')) {
+    throw '视频库必须使用有界的自身滚动和虚拟化面板。'
+}
+'PASS GridView retains bounded scrolling and ItemsWrapGrid virtualization' |
+    Set-Content -LiteralPath (Join-Path $reports 'layout-test.txt') -Encoding utf8
+& $dotnet test (Join-Path $PSScriptRoot 'tests\Wallpaper.Tests\Wallpaper.Tests.csproj') -c Release --results-directory $reports --logger 'trx;LogFileName=thumbnail-tests.trx' --verbosity minimal
+if ($LASTEXITCODE -ne 0) { throw '缩略图后台测试失败。' }
+$core = Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe'
+$startupReport = Join-Path $reports 'startup-test.txt'
+if (Test-Path -LiteralPath $startupReport) { Remove-Item -LiteralPath $startupReport -Force }
+$process = Start-Process -FilePath $core -ArgumentList @('--startup-test', ('"' + $reports + '"')) -PassThru -WindowStyle Hidden
+try {
+    if (-not $process.WaitForExit(15000)) { $process.Kill(); $null = $process.WaitForExit(5000); throw '开机启动后台测试超时。' }
+    Get-Content -LiteralPath (Join-Path $reports 'startup-test.txt') -Encoding UTF8
+    if ($process.ExitCode -ne 0) { throw '开机启动后台测试失败。' }
+} finally { $process.Dispose() }
