@@ -21,6 +21,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
     constexpr Definition definitions[] = {
         {L"import", CommandKind::Import, 1, MaxVideos, -1},
         {L"apply", CommandKind::Apply, 1, 1, -1}, {L"remove", CommandKind::Remove, 1, 1, -1},
+        {L"relocate", CommandKind::Relocate, 2, 2, -1},
         {L"pause", CommandKind::Pause, 0, 0, -1}, {L"resume", CommandKind::Resume, 0, 0, -1},
         {L"stop", CommandKind::Stop, 0, 0, -1}, {L"mute", CommandKind::Mute, 1, 1, 1},
         {L"fullscreen", CommandKind::Fullscreen, 1, 1, 1}, {L"coverage", CommandKind::Coverage, 1, 1, 2},

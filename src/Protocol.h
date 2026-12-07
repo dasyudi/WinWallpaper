@@ -3,11 +3,11 @@
 #include <string_view>
 
 namespace qj {
-inline constexpr UINT ProtocolVersion = 1;
+inline constexpr UINT ProtocolVersion = 2;
 inline constexpr size_t MaxVideos = 100;
 inline constexpr size_t MaxPathCharacters = 32767;
 inline constexpr DWORD MaxCommandBytes = 8 * 1024 * 1024;
-enum class CommandKind { Import, Apply, Remove, Pause, Resume, Stop, Mute, Fullscreen, Coverage, Startup, Fit };
+enum class CommandKind { Import, Apply, Remove, Relocate, Pause, Resume, Stop, Mute, Fullscreen, Coverage, Startup, Fit };
 struct ParsedCommand {
     CommandKind kind;
     std::vector<std::wstring> arguments;

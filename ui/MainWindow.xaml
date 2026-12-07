@@ -4,7 +4,7 @@
     xmlns:local="using:Wallpaper.UI"
     Title="WinWallpaper">
     <Window.SystemBackdrop><MicaBackdrop /></Window.SystemBackdrop>
-    <Grid x:Name="Root">
+    <Grid x:Name="Root" Background="Transparent" AllowDrop="True">
         <Grid.Resources>
             <Style x:Key="SettingsCard" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
@@ -36,18 +36,28 @@
             </NavigationView.PaneFooter>
             <Grid Padding="32,16,32,24" RowSpacing="20">
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                <InfoBar x:Name="ErrorBar" IsOpen="False" Severity="Error" IsClosable="True" />
+                <StackPanel>
+                    <InfoBar x:Name="ErrorBar" IsOpen="False" Severity="Error" IsClosable="True">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="ErrorActionButton" Visibility="Collapsed" Click="ErrorAction_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                    <InfoBar x:Name="ImportBar" IsOpen="False" IsClosable="True" />
+                </StackPanel>
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel x:Name="PageHeading" Spacing="6" Visibility="Collapsed">
                         <TextBlock Text="播放设置" Style="{ThemeResource TitleTextBlockStyle}" />
                         <TextBlock Text="调整画面、声音和后台播放。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
-                    <Button x:Name="ImportButton" Grid.Column="1" Style="{ThemeResource AccentButtonStyle}" VerticalAlignment="Center" Click="Import_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="导入视频" /></StackPanel>
-                    </Button>
+                    <StackPanel x:Name="LibraryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="ApplySelectedButton" Content="设为壁纸" IsEnabled="False" Click="ApplySelected_Click" />
+                        <Button Style="{ThemeResource AccentButtonStyle}" Click="Import_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="导入视频" /></StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
-                <Grid x:Name="LibraryPage" Grid.Row="2" RowSpacing="20" AllowDrop="True" DragOver="Library_DragOver" Drop="Library_Drop">
+                <Grid x:Name="LibraryPage" Grid.Row="2" RowSpacing="20">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                     <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1" CornerRadius="8" Padding="24">
@@ -72,7 +82,7 @@
                         <Grid><TextBlock Text="视频库" Style="{ThemeResource BodyStrongTextBlockStyle}" /><TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></Grid>
                         <Grid Grid.Row="1">
                             <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                                <GridView x:Name="VideosGrid" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Video_Click" Padding="0,0,0,12">
+                                <GridView x:Name="VideosGrid" SelectionMode="Single" SelectionChanged="Video_SelectionChanged" Padding="0,0,0,12">
                                     <GridView.Resources>
                                         <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
                                     </GridView.Resources>
@@ -108,7 +118,7 @@
                                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="24">
                                     <FontIcon Glyph="&#xE8B7;" FontSize="38" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <TextBlock Text="尚未导入视频" Style="{ThemeResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
-                                    <TextBlock Text="将本地视频拖到这里，或点击右上角导入。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
+                                    <TextBlock Text="将本地视频拖入窗口，或点击右上角导入。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
                                     <TextBlock Text="推荐 MP4 · 视频保留在原位置" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
                                 </StackPanel>
                             </Border>

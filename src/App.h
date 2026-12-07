@@ -19,13 +19,13 @@ public:
     ~App();
     int Run();
     void ShowLibrary();
-    void Apply(const fs::path& path);
+    bool Apply(const fs::path& path);
     void Stop(bool clearActive = true);
     void RefreshPolicy();
     void UpdateUi();
     void Save();
     void PublishStatus();
-    void ShowFailure(const Failure& error, bool notify = true);
+    void ShowFailure(const Failure& error, bool notify = true, const fs::path& video = {});
     HWND Controller() const { return controller_; }
     HWND Library() const;
     HWND Wallpaper() const { return wallpaper_; }
@@ -40,13 +40,16 @@ private:
     void RegisterClasses();
     void Import(const std::vector<fs::path>& paths);
     void Command(UINT id);
-    void ReceiveCommand(const std::wstring& text);
+    bool ReceiveCommand(const std::wstring& text);
+    bool Relocate(const fs::path& oldPath, const fs::path& newPath);
     void AddTray();
     void UpdateTray();
     void TrayMenu();
     void Balloon(const std::wstring& message, bool error = false);
     void RecoverDesktop();
     void OpenWallpaper();
+    void FailPlayback(const Failure& error);
+    const fs::path& PlaybackPath() const { return pendingVideo_.empty() ? settings_.active : pendingVideo_; }
     void HandleFailure(const Failure& error, bool command);
     std::wstring Status() const;
     Options options_;
@@ -61,8 +64,11 @@ private:
     UINT generation_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
     bool stopping_{}, exiting_{}, recovering_{}, autoUnloaded_{};
-    ULONGLONG recoveryAt_{};
+    ULONGLONG recoveryAt_{}, playbackReadyBy_{};
     UINT recoveryAttempts_{};
+    fs::path pendingVideo_, failedVideo_;
+    bool failedVideoMissing_{};
+    struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}; } importResult_;
     std::wstring lastError_, lastCommandError_;
     std::string lastSnapshot_;
     std::unique_ptr<SmokeTest> smoke_;

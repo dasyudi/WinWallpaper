@@ -26,7 +26,8 @@ public:
     HRESULT STDMETHODCALLTYPE EventNotify(DWORD code, DWORD_PTR first, DWORD second) override {
         if (code == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) { SetEvent(reinterpret_cast<HANDLE>(first)); return S_OK; }
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || code == MF_MEDIA_ENGINE_EVENT_ERROR ||
-            code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
+            code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_CANPLAY ||
+            code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
             code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             if (HWND window = window_.load()) {
                 const auto packed = (static_cast<UINT64>(second) << 32) | code;

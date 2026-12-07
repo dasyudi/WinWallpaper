@@ -274,7 +274,7 @@ void SmokeTest::Tick() {
     switch (stage_) {
     case 0:
         if (!app_.lastError_.empty()) { Expect(false, "video opens successfully"); Finish(); return; }
-        if (!player.IsReady()) return;
+        if (!player.IsReady() || !app_.pendingVideo_.empty()) return;
         if (app_.policy_.displayOff) {
             report_ << "NOTE Session display initially reported off; simulating an on notification for playback tests.\n";
             DisplayNotification(app_.controller_, 1);
@@ -582,6 +582,8 @@ void SmokeTest::Tick() {
             const auto bad = directory_ / L"invalid.mp4";
             std::ofstream out(bad, std::ios::binary); out << "this is not a video"; out.close();
             app_.Import({bad});
+            Expect(!app_.wallpaper_, "importing into a populated library does not start playback");
+            app_.Apply(bad);
         }
         stage_ = 9; stageTime_ = now; break;
     case 9:

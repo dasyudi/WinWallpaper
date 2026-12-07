@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 
 namespace Wallpaper.UI;
 
@@ -77,12 +79,59 @@ public sealed partial class MainWindow
                 InvalidState(snapshot with { Fit = 99 }), "malformed snapshots cannot enter the view model");
             var clean = CoreClient.ValidateState(snapshot with { Videos = [options.Video, options.Video.ToUpperInvariant()] }, snapshot.ProcessId);
             Expect(clean.Videos.Length == 1, "duplicate snapshot paths cannot create duplicate library rows");
-            ApplyState(await core.SendAsync("import", options.Video));
-            await AwaitState(value => value.Running &&
+            var droppedVideo = await StorageFile.GetFileFromPathAsync(options.Video);
+            var droppedDocument = await StorageFile.GetFileFromPathAsync(Path.Combine(options.DataDirectory, "status.json"));
+            var droppedFolder = await StorageFolder.GetFolderFromPathAsync(options.DataDirectory);
+            var dropData = new DataPackage();
+            dropData.SetStorageItems([droppedFolder, droppedDocument]);
+            Expect(SelectImportPaths(await dropData.GetView().GetStorageItemsAsync()).Paths.Length == 0,
+                "folder and non-video file yield no paths to import");
+            dropData.SetStorageItems([droppedFolder, droppedDocument, droppedVideo]);
+            var drop = SelectImportPaths(await dropData.GetView().GetStorageItemsAsync());
+            Expect(Root.AllowDrop && drop.Paths.SequenceEqual([options.Video], StringComparer.OrdinalIgnoreCase),
+                "window accepts drops and a mixed storage selection yields only the video");
+            await ImportAsync(drop);
+            await AwaitState(value => value.Running && value.PendingVideo.Length == 0 &&
                 (value.Status.StartsWith("正在播放", StringComparison.Ordinal) ||
                  value.Status.StartsWith("已自动暂停", StringComparison.Ordinal)));
             Expect(videos.Count == 1 && PauseButton.IsEnabled && CurrentTitle.Text == Path.GetFileNameWithoutExtension(options.Video),
-                "native IPC imports video and updates the WinUI library");
+                "first single import applies the video after playback is ready");
+            Expect(ImportBar.IsOpen && ImportBar.Title.Contains("跳过 2 个", StringComparison.Ordinal) &&
+                ImportBar.Message.Contains("文件夹", StringComparison.Ordinal), "import counts unsupported files and folders and keeps feedback across refreshes");
+            ApplyState(await core.SendAsync("coverage", "0"));
+            var broken = Path.Combine(options.DataDirectory, "corrupt.mp4");
+            var missing = Path.Combine(options.DataDirectory, "original-location.mp4");
+            var relocated = Path.Combine(options.DataDirectory, "new-location.mp4");
+            await File.WriteAllTextAsync(broken, "not a video");
+            File.Copy(options.Video, missing);
+            await ImportAsync(new([broken, missing, options.Video], 0, 0, 0, 0));
+            Expect(state.Active == options.Video && state.PendingVideo.Length == 0 && videos.Count == 3 &&
+                state.Import.Added == 2 && state.Import.Duplicate == 1,
+                "subsequent batch imports keep the current wallpaper and count duplicates");
+            VideosGrid.SelectedIndex = 1;
+            ApplyState(await core.ReadAsync());
+            Expect(state.Active == options.Video && state.PendingVideo.Length == 0 && ApplySelectedButton.IsEnabled,
+                "selecting a video leaves the current wallpaper active");
+            Invoke(ApplySelectedButton);
+            await AwaitState(value => value.ErrorVideo == broken && value.PendingVideo.Length == 0 && value.Active == options.Video &&
+                value.Status.StartsWith("正在播放", StringComparison.Ordinal));
+            Expect(ErrorBar.IsOpen && !state.ErrorVideoMissing && ErrorActionButton.Content as string == "查看文件信息",
+                "a bad video restores the original wallpaper and shows file information action");
+            await LoadThumbnailsAsync();
+            File.Move(missing, relocated);
+            await SendAsync("apply", missing);
+            ApplyState(await core.ReadAsync());
+            Expect(state.Active == options.Video && state.ErrorVideoMissing && state.ErrorVideo == missing && ErrorBar.IsOpen &&
+                ErrorActionButton.Content as string == "重新定位", "a missing file shows relocation without disturbing playback");
+            await SendAsync("relocate", missing, relocated);
+            await AwaitState(value => value.Active == relocated && value.PendingVideo.Length == 0);
+            Expect(!state.Videos.Contains(missing) && state.Videos.Contains(relocated) && !ErrorBar.IsOpen,
+                "relocation replaces the old library path and retries the requested video");
+            await SendAsync("apply", options.Video);
+            await AwaitState(value => value.Active == options.Video && value.PendingVideo.Length == 0);
+            await SendAsync("remove", broken);
+            await SendAsync("remove", relocated);
+            ImportBar.IsOpen = false;
             var rejected = false;
             try { await core.SendAsync("stop", "unexpected"); }
             catch (CoreCommandException error) { rejected = error.State.Running && error.State.Active == options.Video; }
