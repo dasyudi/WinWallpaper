@@ -36,6 +36,19 @@ public sealed partial class MainWindow
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
+            var destinations = Navigation.MenuItems.Cast<NavigationViewItem>().ToArray();
+            Expect(destinations.Length == 2 && destinations.Select(destination => destination.Content as string).SequenceEqual(["壁纸", "设置"]) &&
+                destinations.All(destination => destination.Icon is null &&
+                    destination.ContentTemplate.LoadContent() is StackPanel { Orientation: Orientation.Vertical, HorizontalAlignment: HorizontalAlignment.Center } content &&
+                    content.Children.Count == 2 && content.Children[0] is SymbolIcon { HorizontalAlignment: HorizontalAlignment.Center } &&
+                    content.Children[1] is TextBlock { TextAlignment: TextAlignment.Center, HorizontalAlignment: HorizontalAlignment.Center }),
+                "navigation exposes two short labels and centers the icon above the text");
+            Navigation.SelectedItem = destinations[1];
+            Expect(PlaybackPage.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Collapsed,
+                "settings navigation opens the settings page");
+            Navigation.SelectedItem = destinations[0];
+            Expect(LibraryPage.Visibility == Visibility.Visible && PlaybackPage.Visibility == Visibility.Collapsed,
+                "wallpaper navigation returns to the library page");
             var png = await StorageFile.GetFileFromPathAsync(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.png"));
             using (var stream = await png.OpenReadAsync())
             {

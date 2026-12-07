@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.1.9', [switch]$SkipBuild)
+﻿param([string]$Version = '0.1.10', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
