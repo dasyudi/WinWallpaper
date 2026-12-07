@@ -15,6 +15,7 @@ private:
     void Finish();
     void LaunchProbe(bool maximized);
     void LaunchCoverageProbe();
+    void TestStartupRegistration();
     App& app_;
     fs::path directory_;
     std::ofstream report_;

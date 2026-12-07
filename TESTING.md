@@ -1,5 +1,15 @@
 # 验证结果
 
+## 0.1.2 开机启动路径修复
+
+使用本机已安装的 Visual Studio Build Tools 2026（MSVC 14.50）、Windows SDK、.NET SDK 10.0.403、PowerShell 和 FFmpeg 构建并运行 `test.ps1`。Release 构建通过，原生集成检查 **138 项通过、0 项失败**，WinUI 集成检查 **43 项通过、0 项失败**。
+
+原生测试使用唯一的 `HKCU\Software\DynamicWallpaper.Tests\Startup-*` 子项，验证未设置、旧目录、读取不改写、显式更新为当前路径、大小写及点路径、错误参数、空命令、异常类型和重复关闭。测试后删除该测试子项。WinUI 检查未设置、当前版本及需要更新三种展示状态，并通过实际按钮触发命令拒绝与状态刷新；测试会话继续禁止修改真实 Windows 启动项。需要更新状态的深浅主题截图已经核对。
+
+本轮没有修改真实 Windows 启动项，也没有执行真实登录或重启。日常验证优先使用后台、非交互检查；`test.ps1` 包含切桌面、鼠标及全屏探针，应在桌面空闲、允许交互测试时运行。
+
+报告与截图：`artifacts/smoke/smoke-test.txt`、`artifacts/winui-test/ui-test.txt`、`artifacts/winui-test/settings-startup-update-light.png`、`artifacts/winui-test/settings-startup-update-dark.png`。
+
 ## 0.1.0 正式版验证
 
 产品名称统一为 WinWallpaper。管理界面入口为 `WinWallpaper.exe`，原生核心为 `WinWallpaper.Core.exe`；保留原有设置目录和单实例标识，沿用现有视频库与偏好。

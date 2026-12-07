@@ -76,7 +76,18 @@ public sealed partial class MainWindow
                 "incompatible versions, protocols and stale process snapshots are rejected");
             Expect(InvalidState(snapshot with { Videos = null! }) &&
                 InvalidState(snapshot with { Videos = ["relative.mp4"] }) &&
+                InvalidState(snapshot with { Startup = false, StartupNeedsUpdate = true }) &&
                 InvalidState(snapshot with { Fit = 99 }), "malformed snapshots cannot enter the view model");
+            ApplyState(snapshot with { Startup = true, StartupNeedsUpdate = true });
+            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Visible &&
+                StartupDescription.Text.Contains("未指向当前版本", StringComparison.Ordinal),
+                "outdated startup stays on and offers an explicit update action");
+            ApplyState(snapshot with { Startup = true, StartupNeedsUpdate = false });
+            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
+                "current startup registration needs no update action");
+            ApplyState(snapshot);
+            Expect(!StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
+                "missing startup registration is off without an update action");
             var clean = CoreClient.ValidateState(snapshot with { Videos = [options.Video, options.Video.ToUpperInvariant()] }, snapshot.ProcessId);
             Expect(clean.Videos.Length == 1, "duplicate snapshot paths cannot create duplicate library rows");
             var droppedVideo = await StorageFile.GetFileFromPathAsync(options.Video);
@@ -140,6 +151,15 @@ public sealed partial class MainWindow
             try { await core.SendAsync("startup", "1"); }
             catch (CoreCommandException error) { rejected = error.State.Error.Contains("测试会话", StringComparison.Ordinal); }
             Expect(rejected, "operational command failure is returned without modifying startup");
+            ApplyState(await core.SendAsync("mute", "1"));
+            Navigation.SelectedItem = Navigation.MenuItems[1];
+            ApplyState(state with { Startup = true, StartupNeedsUpdate = true });
+            Invoke(StartupUpdateButton);
+            await AwaitState(value => value.Error.Contains("测试会话", StringComparison.Ordinal));
+            Expect(ErrorBar.IsOpen && !state.Startup && !state.StartupNeedsUpdate &&
+                StartupUpdateButton.Visibility == Visibility.Collapsed,
+                "startup update button reports native write rejection and refreshes the registered state");
+            Navigation.SelectedItem = Navigation.MenuItems[0];
             ApplyState(await core.SendAsync("mute", "1"));
             Expect(state.Error.Length == 0 && !ErrorBar.IsOpen, "successful retry clears the command error in the UI");
             await LoadThumbnailsAsync();
@@ -213,6 +233,12 @@ public sealed partial class MainWindow
             await Capture("settings-coverage-options.png");
             CoverageSelector.IsDropDownOpen = false;
             await Capture("settings-light.png");
+            ApplyState(state with { Startup = true, StartupNeedsUpdate = true });
+            await Capture("settings-startup-update-light.png");
+            Root.RequestedTheme = ElementTheme.Dark;
+            await Capture("settings-startup-update-dark.png");
+            ApplyState(await core.ReadAsync());
+            Root.RequestedTheme = ElementTheme.Light;
             AppWindow.Resize(new Windows.Graphics.SizeInt32(860, 680));
             await Capture("settings-compact.png");
             Navigation.SelectedItem = Navigation.MenuItems[0];

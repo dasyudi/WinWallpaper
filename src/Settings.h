@@ -17,6 +17,8 @@ struct Settings {
 fs::path DefaultDataDirectory();
 fs::path NormalizeVideoPath(const fs::path& path);
 bool SameVideoPath(const fs::path& left, const fs::path& right);
-bool IsStartupEnabled();
-void SetStartupEnabled(bool enabled);
+enum class StartupState { Disabled, Current, NeedsUpdate };
+inline constexpr wchar_t StartupRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+StartupState ReadStartupState(const wchar_t* runKey = StartupRunKey);
+void SetStartupEnabled(bool enabled, const wchar_t* runKey = StartupRunKey);
 }

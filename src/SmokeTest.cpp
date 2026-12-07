@@ -193,6 +193,7 @@ SmokeTest::SmokeTest(App& app, fs::path directory) : app_(app), directory_(std::
     try { original.Save(roundtrip); } catch (const Failure&) { invalidPathRejected = true; }
     Expect(invalidPathRejected && Settings::Load(roundtrip).videos == normalized.videos,
         "invalid paths cannot inject INI fields or replace valid saved settings");
+    TestStartupRegistration();
     const auto commandResult = [&](std::wstring text, DWORD bytes = 0) {
         COPYDATASTRUCT packet{CopyDataTag, bytes ? bytes : static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)), text.data()};
         return SendMessageW(app_.controller_, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&packet));
@@ -215,6 +216,57 @@ SmokeTest::SmokeTest(App& app, fs::path directory) : app_(app), directory_(std::
         "oversized import batches are rejected before filesystem operations");
     Expect(commandResult(L"mute\n1") == 1 && app_.lastCommandError_.empty(),
         "a valid command succeeds and clears the previous command error");
+}
+void SmokeTest::TestStartupRegistration() {
+    // Exercise real registry reads/writes under a unique non-startup key.
+    struct TestRegistry {
+        std::wstring path;
+        HKEY key{};
+        ~TestRegistry() {
+            if (key) RegCloseKey(key);
+            RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+        }
+    } registry{L"Software\\DynamicWallpaper.Tests\\Startup-" + std::to_wstring(GetCurrentProcessId()) +
+        L"-" + std::to_wstring(GetTickCount64())};
+    Check(HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_CURRENT_USER, registry.path.c_str(), 0, nullptr, 0,
+        KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &registry.key, nullptr)), L"创建启动项测试目录失败");
+    const auto write = [&](const std::wstring& command) {
+        Check(HRESULT_FROM_WIN32(RegSetValueExW(registry.key, L"DynamicWallpaper", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)))),
+            L"写入启动项测试值失败");
+    };
+    const auto state = [&]() { return ReadStartupState(registry.path.c_str()); };
+    Expect(state() == StartupState::Disabled, "missing startup registration is disabled");
+    const std::wstring old = L"\"C:\\旧版本 软件\\WinWallpaper-0.1.1\\WinWallpaper.Core.exe\" --tray";
+    write(old);
+    Expect(state() == StartupState::NeedsUpdate, "startup pointing to another directory remains registered and needs update");
+    std::wstring unchanged(32768, L'\0');
+    DWORD bytes = static_cast<DWORD>(unchanged.size() * sizeof(wchar_t));
+    Check(HRESULT_FROM_WIN32(RegGetValueW(registry.key, nullptr, L"DynamicWallpaper", RRF_RT_REG_SZ,
+        nullptr, unchanged.data(), &bytes)), L"读取启动项测试值失败");
+    unchanged.resize(wcslen(unchanged.c_str()));
+    Expect(unchanged == old, "reading an outdated startup registration does not rewrite it");
+    SetStartupEnabled(true, registry.path.c_str());
+    Expect(state() == StartupState::Current, "explicit update replaces the old startup target with the current executable");
+    auto uppercase = ExePath().wstring();
+    std::transform(uppercase.begin(), uppercase.end(), uppercase.begin(), towupper);
+    write(L"\"" + uppercase + L"\" --tray");
+    Expect(state() == StartupState::Current, "startup executable matching follows Windows case-insensitive paths");
+    write(L"\"" + (ExePath().parent_path() / L"." / ExePath().filename()).wstring() + L"\" --tray");
+    Expect(state() == StartupState::Current, "startup executable matching normalizes dot segments");
+    write(L"\"" + ExePath().wstring() + L"\" --quit");
+    Expect(state() == StartupState::NeedsUpdate, "startup with an incorrect action requires update");
+    write(L"\"" + ExePath().wstring() + L"\" --tray extra");
+    Expect(state() == StartupState::NeedsUpdate, "startup with extra arguments requires update");
+    write(L"");
+    Expect(state() == StartupState::NeedsUpdate, "empty registered startup command can be repaired or removed");
+    const DWORD malformed = 1;
+    Check(HRESULT_FROM_WIN32(RegSetValueExW(registry.key, L"DynamicWallpaper", 0, REG_DWORD,
+        reinterpret_cast<const BYTE*>(&malformed), sizeof(malformed))), L"写入异常启动项测试值失败");
+    Expect(state() == StartupState::NeedsUpdate, "unsupported startup value type is visible as needing repair");
+    SetStartupEnabled(false, registry.path.c_str());
+    SetStartupEnabled(false, registry.path.c_str());
+    Expect(state() == StartupState::Disabled, "disabling also removes an outdated or malformed startup entry");
 }
 void SmokeTest::Expect(bool condition, const char* name) {
     report_ << (condition ? "PASS " : "FAIL ") << name << '\n';

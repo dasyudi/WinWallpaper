@@ -148,7 +148,18 @@
                             </Grid>
                         </Border>
                         <TextBlock Text="选择释放资源后，返回桌面会重新加载视频并从头播放。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="4,0,4,0" />
-                        <Border Style="{StaticResource SettingsCard}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><StackPanel Spacing="4"><TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" /><TextBlock Text="登录 Windows 后，在托盘中恢复壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel><ToggleSwitch MinWidth="0" HorizontalAlignment="Right" x:Name="StartupToggle" Grid.Column="1" OnContent="" OffContent="" VerticalAlignment="Center" Toggled="Startup_Toggled" /></Grid></Border>
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid ColumnSpacing="24" RowSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="StartupDescription" Text="登录 Windows 后，在托盘中恢复壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" MinWidth="0" HorizontalAlignment="Right" OnContent="" OffContent="" VerticalAlignment="Center" Toggled="Startup_Toggled" AutomationProperties.Name="开机启动" />
+                                <Button x:Name="StartupUpdateButton" Grid.Row="1" Grid.ColumnSpan="2" Content="更新为当前版本" Visibility="Collapsed" Click="StartupUpdate_Click" />
+                            </Grid>
+                        </Border>
                         <InfoBar IsOpen="True" IsClosable="False" Severity="Informational" Message="锁屏、显示器关闭和系统休眠时，壁纸会自动暂停。关闭管理窗口后，壁纸继续在后台运行。" />
                     </StackPanel>
                 </ScrollViewer>

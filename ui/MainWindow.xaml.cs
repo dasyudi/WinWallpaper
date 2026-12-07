@@ -86,6 +86,10 @@ public sealed partial class MainWindow : Window
             MuteToggle.IsOn = next.Muted;
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             StartupToggle.IsOn = next.Startup;
+            StartupDescription.Text = next.StartupNeedsUpdate
+                ? "现有启动项未指向当前版本，请更新，或关闭开机启动。"
+                : "登录 Windows 后，在托盘中恢复壁纸";
+            StartupUpdateButton.Visibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
             FitSelector.SelectedIndex = Math.Clamp(next.Fit, 0, 2);
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
@@ -326,6 +330,12 @@ public sealed partial class MainWindow : Window
     private async void Mute_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute", MuteToggle.IsOn ? "1" : "0"); }
     private async void Coverage_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && CoverageSelector.SelectedIndex >= 0) await SendAsync("coverage", CoverageSelector.SelectedIndex.ToString()); }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }
+    private async void StartupUpdate_Click(object sender, RoutedEventArgs args)
+    {
+        StartupUpdateButton.IsEnabled = false;
+        try { await SendAsync("startup", "1"); }
+        finally { if (!closing) StartupUpdateButton.IsEnabled = true; }
+    }
     private async void Fit_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && FitSelector.SelectedIndex >= 0) await SendAsync("fit", FitSelector.SelectedIndex.ToString()); }
     private void Navigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {

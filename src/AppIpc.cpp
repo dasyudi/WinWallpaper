@@ -21,6 +21,7 @@ std::string JsonString(const std::wstring& value) {
 }
 void App::PublishStatus() {
     const bool hasVideoError = lastCommandError_.empty() && !failedVideo_.empty();
+    const auto startup = options_.smoke || options_.testSession ? StartupState::Disabled : ReadStartupState();
     std::ostringstream output;
     output << "{\"Protocol\":" << ProtocolVersion << ",\"ProcessId\":" << GetCurrentProcessId()
         << ",\"Version\":" << JsonString(Version) << ",\"Active\":" << JsonString(settings_.active.wstring())
@@ -37,7 +38,8 @@ void App::PublishStatus() {
         << ",\"Muted\":" << (settings_.mute ? "true" : "false")
         << ",\"PauseFullscreen\":" << (settings_.pauseFullscreen ? "true" : "false")
         << ",\"ReleaseOnCover\":" << (settings_.releaseOnCover ? "true" : "false")
-        << ",\"Startup\":" << (IsStartupEnabled() ? "true" : "false")
+        << ",\"Startup\":" << (startup != StartupState::Disabled ? "true" : "false")
+        << ",\"StartupNeedsUpdate\":" << (startup == StartupState::NeedsUpdate ? "true" : "false")
         << ",\"Fit\":" << static_cast<int>(settings_.fit) << ",\"Videos\":[";
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
         if (i) output << ',';

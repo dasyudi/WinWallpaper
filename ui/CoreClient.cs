@@ -32,6 +32,7 @@ public sealed record CoreState
     public bool PauseFullscreen { get; init; } = true;
     public bool ReleaseOnCover { get; init; }
     public bool Startup { get; init; }
+    public bool StartupNeedsUpdate { get; init; }
     public int Fit { get; init; }
     public string[] Videos { get; init; } = [];
 }
@@ -135,6 +136,7 @@ internal sealed class CoreClient
         if (state.Videos is null || state.Videos.Length > MaxVideos || state.Videos.Any(path => !ValidPath(path)) ||
             state.Active is null || state.PendingVideo is null || state.Status is null || state.Error is null ||
             state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 || state.Fit is < 0 or > 2 ||
+            state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
                 state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos))
             throw new IOException("播放器状态包含无效数据。");

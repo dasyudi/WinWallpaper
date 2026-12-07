@@ -1,10 +1,11 @@
 #include "Settings.h"
 #include "FileStore.h"
 #include <shlobj.h>
+#include <shellapi.h>
+#include <memory>
 
 namespace qj {
 namespace {
-constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t RunValue[] = L"DynamicWallpaper";
 std::wstring Read(const fs::path& file, const wchar_t* section, const wchar_t* key) {
     std::wstring buffer(32768, L'\0');
@@ -71,16 +72,26 @@ void Settings::Save(const fs::path& directory) const {
     WriteDataFile(directory / L"settings.ini", directory / L"settings.pending.ini",
         {reinterpret_cast<const char*>(data.data()), data.size() * sizeof(wchar_t)});
 }
-bool IsStartupEnabled() {
+StartupState ReadStartupState(const wchar_t* runKey) {
     std::wstring value(32768, L'\0');
     DWORD bytes = static_cast<DWORD>(value.size() * sizeof(wchar_t));
-    if (RegGetValueW(HKEY_CURRENT_USER, RunKey, RunValue, RRF_RT_REG_SZ, nullptr, value.data(), &bytes) != ERROR_SUCCESS) return false;
+    const auto result = RegGetValueW(HKEY_CURRENT_USER, runKey, RunValue, RRF_RT_REG_SZ, nullptr, value.data(), &bytes);
+    if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return StartupState::Disabled;
+    if (result == ERROR_UNSUPPORTED_TYPE || result == ERROR_MORE_DATA) return StartupState::NeedsUpdate;
+    Check(HRESULT_FROM_WIN32(result), L"读取开机启动设置失败");
     value.resize(wcslen(value.c_str()));
-    return value == L"\"" + ExePath().wstring() + L"\" --tray";
+    if (value.empty()) return StartupState::NeedsUpdate;
+    int count{};
+    const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(CommandLineToArgvW(value.c_str(), &count), &LocalFree);
+    if (!arguments) throw Failure(L"读取开机启动命令失败", HRESULT_FROM_WIN32(GetLastError()));
+    const bool hasTrayArgument = count == 2 && std::wstring_view(arguments.get()[1]) == L"--tray";
+    const fs::path executable(arguments.get()[0]);
+    return hasTrayArgument && executable.is_absolute() && SameVideoPath(executable.lexically_normal(), ExePath())
+        ? StartupState::Current : StartupState::NeedsUpdate;
 }
-void SetStartupEnabled(bool enabled) {
+void SetStartupEnabled(bool enabled, const wchar_t* runKey) {
     HKEY key{};
-    const LSTATUS opened = RegCreateKeyExW(HKEY_CURRENT_USER, RunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+    const LSTATUS opened = RegCreateKeyExW(HKEY_CURRENT_USER, runKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
     Check(HRESULT_FROM_WIN32(opened), L"设置开机启动失败");
     LSTATUS result;
     if (enabled) {
