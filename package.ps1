@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.1.4', [switch]$SkipBuild)
+﻿param([string]$Version = '0.1.5', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
@@ -12,7 +12,7 @@ $manifest = Get-Content -LiteralPath (Join-Path $application 'WinWallpaper.deps.
 $target = $manifest.targets.PSObject.Properties[$manifest.runtimeTarget.name].Value
 if (-not $target) { throw '无法读取应用运行依赖清单。' }
 $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($name in @('WinWallpaper.exe', 'WinWallpaper.Core.exe', 'WinWallpaper.deps.json', 'WinWallpaper.runtimeconfig.json', 'WinWallpaper.pri')) {
+foreach ($name in @('WinWallpaper.exe', 'WinWallpaper.Core.exe', 'WinWallpaper.deps.json', 'WinWallpaper.runtimeconfig.json', 'WinWallpaper.pri', 'WinWallpaper.ico', 'WinWallpaper.png')) {
     $null = $files.Add($name)
 }
 foreach ($library in $target.PSObject.Properties.Value) {

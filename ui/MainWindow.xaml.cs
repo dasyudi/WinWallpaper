@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     internal MainWindow(UiTestOptions? test = null)
     {
         InitializeComponent();
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.ico"));
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Window_DragOver), handledEventsToo: true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Window_Drop), handledEventsToo: true);
         ExtendsContentIntoTitleBar = true;

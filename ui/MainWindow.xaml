@@ -41,8 +41,8 @@
         <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /></Grid.RowDefinitions>
         <Grid x:Name="TitleBar" Background="Transparent" Padding="20,0,0,0">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xE91B;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                <TextBlock Text="WinWallpaper" Style="{ThemeResource CaptionTextBlockStyle}" />
+                <Image Source="ms-appx:///WinWallpaper.png" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="WinWallpaper" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
         <NavigationView x:Name="Navigation" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed"

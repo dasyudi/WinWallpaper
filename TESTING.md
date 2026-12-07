@@ -1,5 +1,13 @@
 # 验证结果
 
+## 0.1.5 头像图标
+
+使用本机已安装的 FFmpeg 生成方形 PNG 及七种尺寸的 ICO，使用 Visual Studio Build Tools 2026、.NET SDK 10.0.403 和 PowerShell 构建并运行默认后台测试。Release 构建通过，微软 MSTest **8 项通过、0 项失败**，隔离注册表启动项检查 **11 项通过、0 项失败**，列表布局结构检查通过。
+
+后台读取两个可执行文件的 PE 图标资源，逐项核对 16、24、32、48、64、128、256 像素图层与源 ICO 的内容哈希，并通过 Windows `LoadImageW` 验证各尺寸可加载。核对发布目录中的 PNG、ICO 与仓库资源相同，保存的原图与用户指定图片哈希相同；便携包核对资源、运行依赖、程序版本与 SHA-256。
+
+本轮未启动管理窗口或播放核心的桌面会话，没有进行任务栏、托盘及标题栏的实机显示检查。报告保存在 `artifacts/background`，图标资源检查为 `avatar-assets.txt`。
+
 ## 0.1.4 缩略图与后台验证
 
 使用本机已安装的 Visual Studio Build Tools 2026、.NET SDK 10.0.403 和 PowerShell，默认运行 `test.ps1`。Release 构建通过，微软 MSTest **8 项通过、0 项失败**，隔离注册表启动项检查 **11 项通过、0 项失败**，列表有界滚动与 ItemsWrapGrid 布局结构检查通过。

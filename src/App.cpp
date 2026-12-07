@@ -1,5 +1,7 @@
 #include "App.h"
 #include "SmokeTest.h"
+#include "resource.h"
+#include <commctrl.h>
 #include <wtsapi32.h>
 #include <powrprof.h>
 #include <dbt.h>
@@ -11,21 +13,8 @@ constexpr UINT_PTR PolicyTimer = 1, TestTimer = 2;
 constexpr ULONGLONG PlaybackLoadTimeout = 15000;
 const HRESULT MissingVideo = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 HICON MakeIcon() {
-    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
-    HBITMAP color = CreateCompatibleBitmap(screen, 32, 32), mask = CreateBitmap(32, 32, 1, 1, nullptr);
-    const auto previous = SelectObject(dc, color);
-    RECT rectangle{0, 0, 32, 32};
-    HBRUSH brush = CreateSolidBrush(RGB(0, 113, 111));
-    FillRect(dc, &rectangle, brush); DeleteObject(brush);
-    HBRUSH light = CreateSolidBrush(RGB(237, 255, 250));
-    const auto oldBrush = SelectObject(dc, light), oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
-    POINT mountain[] = {{4, 25}, {14, 8}, {21, 19}, {25, 13}, {30, 25}};
-    Polygon(dc, mountain, ARRAYSIZE(mountain)); Ellipse(dc, 23, 5, 28, 10);
-    SelectObject(dc, oldPen); SelectObject(dc, oldBrush); DeleteObject(light);
-    SelectObject(dc, mask); PatBlt(dc, 0, 0, 32, 32, BLACKNESS); SelectObject(dc, previous);
-    ICONINFO info{TRUE, 0, 0, mask, color};
-    HICON icon = CreateIconIndirect(&info);
-    DeleteObject(mask); DeleteObject(color); DeleteDC(dc); ReleaseDC(nullptr, screen);
+    HICON icon{};
+    Check(LoadIconMetric(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), LIM_SMALL, &icon), L"加载应用图标失败");
     return icon;
 }
 

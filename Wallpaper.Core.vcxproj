@@ -46,7 +46,10 @@
       <AdditionalDependencies>mfplat.lib;mf.lib;mfuuid.lib;d3d11.lib;dxgi.lib;dcomp.lib;ole32.lib;oleaut32.lib;uuid.lib;comctl32.lib;shell32.lib;shlwapi.lib;dwmapi.lib;wtsapi32.lib;powrprof.lib;psapi.lib;advapi32.lib;user32.lib;gdi32.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest><AdditionalManifestFiles>$(ProjectDir)src\app.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles></Manifest>
-    <ResourceCompile><AdditionalOptions>/c65001 %(AdditionalOptions)</AdditionalOptions></ResourceCompile>
+    <ResourceCompile>
+      <AdditionalOptions>/c65001 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)assets;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
