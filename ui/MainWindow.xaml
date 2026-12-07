@@ -12,6 +12,30 @@
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="8" />
                 <Setter Property="Padding" Value="20" />
+                <Setter Property="MinHeight" Value="88" />
+            </Style>
+            <Style x:Key="SettingsRow" TargetType="Grid">
+                <Setter Property="ColumnSpacing" Value="24" />
+                <Setter Property="MinHeight" Value="44" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="SettingsDescription" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="SettingsSelector" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
+                <Setter Property="Width" Value="200" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="SettingsToggle" TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="OnContent" Value="" />
+                <Setter Property="OffContent" Value="" />
+                <!-- WinUI 2.7 keeps a 12-DIP caption spacer even with empty on/off text. -->
+                <Setter Property="Margin" Value="0,0,-12,0" />
             </Style>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /></Grid.RowDefinitions>
@@ -60,7 +84,7 @@
                 <Grid x:Name="LibraryPage" Grid.Row="2" RowSpacing="20">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                     <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1" CornerRadius="8" Padding="24">
+                        BorderThickness="1" CornerRadius="8" Padding="20">
                         <Grid ColumnSpacing="24">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                             <Border Height="108" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
@@ -79,7 +103,7 @@
                     </Border>
                     <Grid Grid.Row="1" RowSpacing="12">
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                        <Grid><TextBlock Text="视频库" Style="{ThemeResource BodyStrongTextBlockStyle}" /><TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></Grid>
+                        <Grid><TextBlock Text="视频库" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" /><TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></Grid>
                         <Grid Grid.Row="1">
                             <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                 <GridView x:Name="VideosGrid" SelectionMode="Single" SelectionChanged="Video_SelectionChanged" Padding="0,0,0,12">
@@ -128,39 +152,55 @@
                 <ScrollViewer x:Name="PlaybackPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Spacing="12">
                         <TextBlock Text="画面与声音" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
-                        <Border Style="{StaticResource SettingsCard}"><Grid ColumnSpacing="24"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><StackPanel Spacing="4"><TextBlock Text="画面适配" Style="{ThemeResource BodyStrongTextBlockStyle}" /><TextBlock Text="选择视频如何铺满主显示器" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel><ComboBox x:Name="FitSelector" Grid.Column="1" Width="200" VerticalAlignment="Center" SelectionChanged="Fit_SelectionChanged"><ComboBoxItem Content="填充（居中裁切）" /><ComboBoxItem Content="适应（保留全画面）" /><ComboBoxItem Content="拉伸铺满" /></ComboBox></Grid></Border>
-                        <Border Style="{StaticResource SettingsCard}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><StackPanel Spacing="4"><TextBlock Text="静音播放" Style="{ThemeResource BodyStrongTextBlockStyle}" /><TextBlock Text="只播放视频画面，不播放声音" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel><ToggleSwitch MinWidth="0" HorizontalAlignment="Right" x:Name="MuteToggle" Grid.Column="1" OnContent="" OffContent="" VerticalAlignment="Center" Toggled="Mute_Toggled" /></Grid></Border>
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid Style="{StaticResource SettingsRow}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="画面适配" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="选择视频如何铺满主显示器" Style="{StaticResource SettingsDescription}" />
+                                </StackPanel>
+                                <ComboBox x:Name="FitSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Fit_SelectionChanged" AutomationProperties.Name="画面适配">
+                                    <ComboBoxItem Content="填充（居中裁切）" />
+                                    <ComboBoxItem Content="适应（保留全画面）" />
+                                    <ComboBoxItem Content="拉伸铺满" />
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+                        <Border Style="{StaticResource SettingsCard}">
+                            <Grid Style="{StaticResource SettingsRow}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBlock Text="静音播放" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                <ToggleSwitch x:Name="MuteToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="Mute_Toggled" AutomationProperties.Name="静音播放" />
+                            </Grid>
+                        </Border>
                         <TextBlock Text="性能与运行" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,16,0,4" />
                         <Border Style="{StaticResource SettingsCard}">
-                            <Grid RowSpacing="12">
-                                <Grid ColumnSpacing="24">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="4" VerticalAlignment="Center">
-                                        <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时执行" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <ComboBox x:Name="CoverageSelector" Grid.Column="1" Width="200" VerticalAlignment="Center" SelectionChanged="Coverage_SelectionChanged" AutomationProperties.Name="窗口覆盖时的操作">
-                                        <ComboBoxItem Content="继续播放" />
-                                        <ComboBoxItem Content="暂停" />
-                                        <ComboBoxItem Content="停止并释放资源" />
-                                    </ComboBox>
-                                </Grid>
+                            <Grid Style="{StaticResource SettingsRow}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时执行" Style="{StaticResource SettingsDescription}" />
+                                </StackPanel>
+                                <ComboBox x:Name="CoverageSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Coverage_SelectionChanged" AutomationProperties.Name="窗口覆盖时的操作">
+                                    <ComboBoxItem Content="继续播放" />
+                                    <ComboBoxItem Content="暂停" />
+                                    <ComboBoxItem Content="停止并释放资源" />
+                                </ComboBox>
                             </Grid>
                         </Border>
-                        <TextBlock Text="选择释放资源后，返回桌面会重新加载视频并从头播放。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="4,0,4,0" />
+                        <TextBlock Text="选择释放资源后，返回桌面会重新加载视频并从头播放。" Style="{StaticResource SettingsDescription}" Margin="20,0,20,0" />
                         <Border Style="{StaticResource SettingsCard}">
-                            <Grid ColumnSpacing="24" RowSpacing="12">
+                            <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <StackPanel Spacing="4">
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
                                     <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="StartupDescription" Text="登录 Windows 后，在托盘中恢复壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="StartupDescription" Text="登录 Windows 后，在托盘中恢复壁纸" Style="{StaticResource SettingsDescription}" />
                                 </StackPanel>
-                                <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" MinWidth="0" HorizontalAlignment="Right" OnContent="" OffContent="" VerticalAlignment="Center" Toggled="Startup_Toggled" AutomationProperties.Name="开机启动" />
-                                <Button x:Name="StartupUpdateButton" Grid.Row="1" Grid.ColumnSpan="2" Content="更新为当前版本" Visibility="Collapsed" Click="StartupUpdate_Click" />
+                                <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="Startup_Toggled" AutomationProperties.Name="开机启动" />
+                                <Button x:Name="StartupUpdateButton" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,12,0,0" HorizontalAlignment="Left" Content="更新为当前版本" Visibility="Collapsed" Click="StartupUpdate_Click" />
                             </Grid>
                         </Border>
-                        <InfoBar IsOpen="True" IsClosable="False" Severity="Informational" Message="锁屏、显示器关闭和系统休眠时，壁纸会自动暂停。关闭管理窗口后，壁纸继续在后台运行。" />
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
