@@ -28,8 +28,8 @@ public partial class App : Application
     {
         var arguments = Environment.GetCommandLineArgs();
         UiTestOptions? test = null;
-        if (arguments.Length == 4 && arguments[1] == "--ui-test")
-            test = new UiTestOptions(Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[3]));
+        if (arguments.Length == 4 && arguments[1] is "--ui-test" or "--package-check")
+            test = new UiTestOptions(Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[3]), arguments[1] == "--package-check");
         if (test is null)
         {
             instance = new Mutex(true, "Local\\DynamicWallpaper.UI", out var first);
@@ -42,7 +42,8 @@ public partial class App : Application
             }
         }
         window = new MainWindow(test);
-        window.Activate();
+        if (test?.PackageOnly == true) _ = ((MainWindow)window).RunPackageCheckAsync(test);
+        else window.Activate();
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindow(string className, string title);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);

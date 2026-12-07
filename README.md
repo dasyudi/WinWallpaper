@@ -1,4 +1,4 @@
-# WinWallpaper 0.1.5 正式版
+# WinWallpaper 0.1.6 正式版
 
 WinWallpaper 是 Windows 11 上的本地视频动态壁纸软件。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。首版支持主显示器。
 
@@ -59,13 +59,15 @@ WinWallpaper 是 Windows 11 上的本地视频动态壁纸软件。管理界面�
 
 脚本通过已安装的微软 `vswhere.exe` 定位 MSBuild。程序输出位于 `build\Release\application`，发布压缩包位于 `dist`。需要完整解压应用目录。
 
+便携包只保留实现当前功能需要的运行文件。`ui/PortableRuntime.targets` 是统一文件清单，构建时同步过滤 SDK 运行组件和生成的 `.deps.json`，打包时只复制清单中的文件。新增功能或升级 SDK 后，需要核对依赖并通过后台验证；文件用途及移除项见 [便携包清单](docs/portable-package.md)。
+
 ## 测试
 
 ```powershell
 .\test.ps1
 ```
 
-默认只进行后台检查：构建、微软 MSTest 缩略图加载逻辑测试、列表布局结构检查，以及独立注册表测试项下的开机启动检查。不打开管理窗口、不播放视频，不移动鼠标或切换桌面。报告保存在 `artifacts\background`，MSTest 依赖还原到项目的 `.packages`。
+默认进行后台检查：构建、微软 MSTest 缩略图和便携依赖测试、列表布局结构检查、独立注册表启动项检查，以及不显示窗口的 WinUI 资源和功能检查。使用已安装的 [FFmpeg](https://ffmpeg.org/download.html) 生成一秒的 320×180 视频，仅用于 Windows 缩略图提取；不播放壁纸，不激活管理窗口、移动鼠标或切换桌面。报告保存在 `artifacts\background`，MSTest 依赖还原到项目的 `.packages`。
 
 需要实机桌面集成验证时，显式运行 `./test.ps1 -Interactive`。该模式额外使用本机安装的 [FFmpeg](https://ffmpeg.org/download.html) 生成 1080p30 H.264/AAC 测试视频，会短暂激活管理窗口、显示全屏探针并切换到桌面，包含 D3D11 实际呈现及 DXGI 独占全屏状态检查，结束后恢复原窗口；使用独立设置目录，不启用开机启动。
 

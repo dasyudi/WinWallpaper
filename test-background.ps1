@@ -13,8 +13,8 @@ if (-not $grid -or $grid.SelectSingleNode('ancestor::*[local-name()="ScrollViewe
 }
 'PASS GridView retains bounded scrolling and ItemsWrapGrid virtualization' |
     Set-Content -LiteralPath (Join-Path $reports 'layout-test.txt') -Encoding utf8
-& $dotnet test (Join-Path $PSScriptRoot 'tests\Wallpaper.Tests\Wallpaper.Tests.csproj') -c Release --results-directory $reports --logger 'trx;LogFileName=thumbnail-tests.trx' --verbosity minimal
-if ($LASTEXITCODE -ne 0) { throw '缩略图后台测试失败。' }
+& $dotnet test (Join-Path $PSScriptRoot 'tests\Wallpaper.Tests\Wallpaper.Tests.csproj') -c Release --results-directory $reports --logger 'trx;LogFileName=background-tests.trx' --verbosity minimal
+if ($LASTEXITCODE -ne 0) { throw '后台逻辑或便携依赖检查失败。' }
 $core = Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe'
 $startupReport = Join-Path $reports 'startup-test.txt'
 if (Test-Path -LiteralPath $startupReport) { Remove-Item -LiteralPath $startupReport -Force }
@@ -24,3 +24,4 @@ try {
     Get-Content -LiteralPath (Join-Path $reports 'startup-test.txt') -Encoding UTF8
     if ($process.ExitCode -ne 0) { throw '开机启动后台测试失败。' }
 } finally { $process.Dispose() }
+& (Join-Path $PSScriptRoot 'test-package.ps1')

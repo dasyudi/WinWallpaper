@@ -44,7 +44,7 @@ public sealed partial class MainWindow : Window
         core = new CoreClient(test?.DataDirectory);
         VideosGrid.ItemsSource = videos;
         timer.Tick += async (_, _) => await RefreshAsync();
-        Root.Loaded += async (_, _) =>
+        if (test?.PackageOnly != true) Root.Loaded += async (_, _) =>
         {
             if (test is not null) { Title = "WinWallpaper · 界面测试"; await RunUiTestsAsync(test); }
             else { await RefreshAsync(); if (!closing) timer.Start(); }

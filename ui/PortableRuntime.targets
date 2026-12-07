@@ -1,0 +1,37 @@
+<Project>
+  <!-- Reviewed files required by the current application. SDK additions require review. -->
+  <ItemGroup>
+    <PortableRuntimeFile Include="WinWallpaper.exe;WinWallpaper.Core.exe;WinWallpaper.dll;WinWallpaper.deps.json;WinWallpaper.runtimeconfig.json;WinWallpaper.pri;WinWallpaper.ico;WinWallpaper.png" />
+    <PortableRuntimeFile Include="Microsoft.WinUI.dll;Microsoft.Windows.SDK.NET.dll;WinRT.Runtime.dll;Microsoft.InteractiveExperiences.Projection.dll;Microsoft.Windows.ApplicationModel.Resources.Projection.dll;Microsoft.Web.WebView2.Core.Projection.dll;Microsoft.WindowsAppRuntime.Bootstrap.Net.dll;Microsoft.WindowsAppRuntime.Bootstrap.dll" />
+  </ItemGroup>
+  <PropertyGroup>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <Target Name="FilterPortableRuntimeDependencies" AfterTargets="ResolvePackageAssets">
+    <PropertyGroup><_PortableRuntimeFileNames>;@(PortableRuntimeFile);</_PortableRuntimeFileNames></PropertyGroup>
+    <ItemGroup>
+      <_UnusedPortableRuntime Include="@(RuntimeCopyLocalItems);@(NativeCopyLocalItems);@(RuntimeTargetsCopyLocalItems)"
+          Condition="!$([System.String]::Copy('$(_PortableRuntimeFileNames)').Contains(';%(Filename)%(Extension);'))" />
+      <RuntimeCopyLocalItems Remove="@(_UnusedPortableRuntime)" />
+      <NativeCopyLocalItems Remove="@(_UnusedPortableRuntime)" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_UnusedPortableRuntime)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="FilterPortableCopyLocalReferences" AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <_UnusedPortableRuntime Include="@(ReferenceCopyLocalPaths)"
+          Condition="!$([System.String]::Copy('$(_PortableRuntimeFileNames)').Contains(';%(Filename)%(Extension);'))" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+          Condition="!$([System.String]::Copy('$(_PortableRuntimeFileNames)').Contains(';%(Filename)%(Extension);'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="FilterPortablePublishedFiles" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+          Condition="!$([System.String]::Copy('$(_PortableRuntimeFileNames)').Contains(';%(ResolvedFileToPublish.RelativePath);'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RemoveStalePortableRuntimeFiles" AfterTargets="Publish">
+    <Delete Files="@(_UnusedPortableRuntime->'$(PublishDir)%(Filename)%(Extension)');$(PublishDir)$(AssemblyName).pdb" />
+  </Target>
+</Project>

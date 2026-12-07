@@ -1,0 +1,76 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+
+namespace Wallpaper.UI;
+
+public sealed partial class MainWindow
+{
+    internal async Task RunPackageCheckAsync(UiTestOptions options)
+    {
+        Directory.CreateDirectory(options.ReportDirectory);
+        using var report = new StreamWriter(Path.Combine(options.ReportDirectory, "package-ui-test.txt"));
+        void Expect(bool condition, string label)
+        {
+            report.WriteLine($"{(condition ? "PASS" : "FAIL")} {label}");
+            report.Flush();
+            if (!condition) throw new InvalidOperationException(label);
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            Expect(!IsWindowVisible(handle), "management window remains hidden");
+            Expect(SystemBackdrop is Microsoft.UI.Xaml.Media.MicaBackdrop && Navigation is NavigationView,
+                "application XAML, official controls and Mica initialize");
+            foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
+            {
+                Root.RequestedTheme = theme;
+                Navigation.ApplyTemplate();
+                FitSelector.ApplyTemplate();
+                MuteToggle.ApplyTemplate();
+                StartupToggle.ApplyTemplate();
+                Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
+            }
+            var png = await StorageFile.GetFileFromPathAsync(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.png"));
+            using (var stream = await png.OpenReadAsync())
+            {
+                var image = new BitmapImage();
+                await image.SetSourceAsync(stream);
+                Expect(image.PixelWidth == 512 && image.PixelHeight == 512, "published title-bar avatar decodes");
+            }
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".mp4");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+            Expect(picker.FileTypeFilter.Contains(".mp4"), "Windows file picker initializes without opening a dialog");
+            var file = await StorageFile.GetFileFromPathAsync(options.Video);
+            var data = new DataPackage();
+            data.SetStorageItems([file]);
+            Expect((await data.GetView().GetStorageItemsAsync()).Count == 1, "drag-and-drop storage data round trip");
+            var item = new VideoItem(options.Video);
+            await item.LoadThumbnailAsync(timeout.Token);
+            Expect(item.Thumbnail is not null, "Windows video properties and thumbnail extraction work");
+            ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true, StartupNeedsUpdate = true });
+            Expect(videos.Count == 1 && StartupUpdateButton.Visibility == Visibility.Visible, "library and startup repair state apply");
+            ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
+            Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
+            Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");
+            report.WriteLine("RESULT PASS");
+            Environment.ExitCode = 0;
+        }
+        catch (Exception error)
+        {
+            report.WriteLine(error);
+            report.WriteLine("RESULT FAIL");
+            Environment.ExitCode = 1;
+        }
+        finally { report.Flush(); Close(); }
+    }
+
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint window);
+}

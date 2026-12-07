@@ -10,7 +10,7 @@ using Windows.Storage;
 
 namespace Wallpaper.UI;
 
-internal sealed record UiTestOptions(string ReportDirectory, string Video)
+internal sealed record UiTestOptions(string ReportDirectory, string Video, bool PackageOnly = false)
 {
     public string DataDirectory { get; } = Path.Combine(ReportDirectory, "data-" + Guid.NewGuid().ToString("N"));
 }

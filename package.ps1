@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.1.5', [switch]$SkipBuild)
+﻿param([string]$Version = '0.1.6', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
@@ -12,17 +12,20 @@ $manifest = Get-Content -LiteralPath (Join-Path $application 'WinWallpaper.deps.
 $target = $manifest.targets.PSObject.Properties[$manifest.runtimeTarget.name].Value
 if (-not $target) { throw '无法读取应用运行依赖清单。' }
 $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($name in @('WinWallpaper.exe', 'WinWallpaper.Core.exe', 'WinWallpaper.deps.json', 'WinWallpaper.runtimeconfig.json', 'WinWallpaper.pri', 'WinWallpaper.ico', 'WinWallpaper.png')) {
-    $null = $files.Add($name)
+[xml]$portable = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ui\PortableRuntime.targets') -Raw -Encoding UTF8
+foreach ($item in $portable.SelectNodes('//PortableRuntimeFile')) {
+    foreach ($name in $item.Include.Split(';')) { $null = $files.Add($name) }
 }
+if ($files.Count -eq 0) { throw '便携文件清单为空。' }
 foreach ($library in $target.PSObject.Properties.Value) {
     foreach ($kind in @('runtime', 'native')) {
         foreach ($asset in $library.$kind.PSObject.Properties) {
-            $null = $files.Add([IO.Path]::GetFileName($asset.Name))
+            $name = [IO.Path]::GetFileName($asset.Name)
+            if (-not $files.Contains($name)) { throw "运行依赖尚未审核：$name" }
         }
     }
     foreach ($asset in $library.runtimeTargets.PSObject.Properties) {
-        if ($asset.Value.rid -eq 'win-x64') { $null = $files.Add([IO.Path]::GetFileName($asset.Name)) }
+        if ($asset.Value.rid -eq 'win-x64' -and -not $files.Contains([IO.Path]::GetFileName($asset.Name))) { throw "运行依赖尚未审核：$($asset.Name)" }
     }
 }
 foreach ($name in $files) {
