@@ -23,7 +23,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public VideoItem(string path)
     {
         Path = path;
-        details = File.Exists(path) ? System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant() : "原文件已移动，请重新导入";
+        details = File.Exists(path) ? System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant() : "找不到原文件，可重新定位";
     }
     public void SetActive(bool value)
     {

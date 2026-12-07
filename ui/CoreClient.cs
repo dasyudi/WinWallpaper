@@ -4,14 +4,27 @@ using System.Text.Json;
 
 namespace Wallpaper.UI;
 
+public sealed record ImportReport
+{
+    public int Added { get; init; }
+    public int Duplicate { get; init; }
+    public int Unavailable { get; init; }
+    public int Invalid { get; init; }
+    public int Full { get; init; }
+}
+
 public sealed record CoreState
 {
     public int Protocol { get; init; }
     public uint ProcessId { get; init; }
     public string Version { get; init; } = "";
     public string Active { get; init; } = "";
+    public string PendingVideo { get; init; } = "";
     public string Status { get; init; } = "";
     public string Error { get; init; } = "";
+    public string ErrorVideo { get; init; } = "";
+    public bool ErrorVideoMissing { get; init; }
+    public ImportReport Import { get; init; } = new();
     public bool Running { get; init; }
     public bool ResourcesReleased { get; init; }
     public bool ManualPaused { get; init; }
@@ -36,6 +49,7 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
+    internal const int MaxVideos = 100;
     internal static string ExpectedVersion => typeof(CoreClient).Assembly.GetName().Version!.ToString(3);
     private readonly SemaphoreSlim gate = new(1);
     private readonly string controllerClass;
@@ -64,7 +78,7 @@ internal sealed class CoreClient
         {
             return await Task.Run(() =>
             {
-                if (string.IsNullOrEmpty(command) || arguments.Length > 100 ||
+                if (string.IsNullOrEmpty(command) || arguments.Length > MaxVideos ||
                     new[] { command }.Concat(arguments).Any(value => string.IsNullOrEmpty(value) ||
                         value.Length > 32767 || value.Any(char.IsControl)))
                     throw new ArgumentException("命令参数无效。");
@@ -112,18 +126,26 @@ internal sealed class CoreClient
     {
         if (state.Version != ExpectedVersion)
             throw new IOException($"正在运行的播放器版本为 {state.Version}，当前界面版本为 {ExpectedVersion}。请从托盘退出旧版本，再打开当前版本。");
-        if (state.Protocol != 1 || processId == 0 || state.ProcessId != processId)
+        if (state.Protocol != 2)
+            throw new IOException("播放器与当前界面的通信版本不同。请从托盘退出旧版播放器，再打开当前版本。");
+        if (processId == 0 || state.ProcessId != processId)
             throw new IOException("播放器状态与当前进程不匹配，请重新打开 WinWallpaper。");
         static bool ValidPath(string? path) => !string.IsNullOrEmpty(path) && path.Length <= 32767 &&
             !path.Any(char.IsControl) && Path.IsPathFullyQualified(path);
-        if (state.Videos is null || state.Videos.Length > 100 || state.Videos.Any(path => !ValidPath(path)) ||
-            state.Active is null || state.Status is null || state.Error is null || state.Fit is < 0 or > 2)
+        if (state.Videos is null || state.Videos.Length > MaxVideos || state.Videos.Any(path => !ValidPath(path)) ||
+            state.Active is null || state.PendingVideo is null || state.Status is null || state.Error is null ||
+            state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 || state.Fit is < 0 or > 2 ||
+            state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
+                state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos))
             throw new IOException("播放器状态包含无效数据。");
         var paths = state.Videos.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (state.Active.Length > 0 && (!ValidPath(state.Active) ||
-            !paths.Contains(Path.GetFullPath(state.Active), StringComparer.OrdinalIgnoreCase)))
-            throw new IOException("播放器的当前视频不在视频库中。");
-        return state with { Videos = paths, Active = state.Active.Length == 0 ? "" : Path.GetFullPath(state.Active) };
+        static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
+            throw new IOException("播放器状态包含无效的视频路径。");
+        var active = Normalize(state.Active);
+        var pending = Normalize(state.PendingVideo);
+        if (new[] { active, pending }.Any(path => path.Length > 0 && !paths.Contains(path, StringComparer.OrdinalIgnoreCase)))
+            throw new IOException("播放器引用的视频不在视频库中。");
+        return state with { Videos = paths, Active = active, PendingVideo = pending, ErrorVideo = Normalize(state.ErrorVideo) };
     }
 
     private nint EnsureCore()

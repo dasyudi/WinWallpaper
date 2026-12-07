@@ -8,6 +8,8 @@
 namespace qj {
 namespace {
 constexpr UINT_PTR PolicyTimer = 1, TestTimer = 2;
+constexpr ULONGLONG PlaybackLoadTimeout = 15000;
+const HRESULT MissingVideo = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 HICON MakeIcon() {
     HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
     HBITMAP color = CreateCompatibleBitmap(screen, 32, 32), mask = CreateBitmap(32, 32, 1, 1, nullptr);
@@ -97,7 +99,6 @@ void App::ShowLibrary() {
     CloseHandle(process.hProcess); CloseHandle(process.hThread);
 }
 std::wstring App::Status() const {
-    if (!lastError_.empty()) return lastError_;
     if (autoUnloaded_) {
         if (policy_.manual) return L"已手动暂停 · 视频资源已释放";
         if (policy_.locked) return L"已释放视频资源 · Windows 已锁定";
@@ -105,6 +106,8 @@ std::wstring App::Status() const {
         if (policy_.suspended) return L"已释放视频资源 · 系统正在休眠";
         return L"已停止并释放资源 · 主屏被窗口覆盖";
     }
+    if (wallpaper_ && !pendingVideo_.empty()) return L"正在验证所选视频…";
+    if (!wallpaper_ && !lastError_.empty()) return lastError_;
     if (!wallpaper_) return L"尚未应用视频壁纸";
     if (!player_.IsReady()) return L"正在加载视频…";
     switch (currentReason_) {
@@ -120,33 +123,54 @@ std::wstring App::Status() const {
 }
 void App::UpdateUi() { UpdateTray(); }
 void App::Import(const std::vector<fs::path>& paths) {
-    fs::path first;
-    auto videos = settings_.videos;
+    auto next = settings_;
+    ImportResult result;
     for (const auto& path : paths) {
         fs::path absolute;
-        try { absolute = NormalizeVideoPath(path); } catch (const Failure&) { continue; }
-        if (!IsFile(absolute)) continue;
-        if (first.empty()) first = absolute;
-        const auto found = std::find_if(videos.begin(), videos.end(), [&](const fs::path& video) { return SameVideoPath(video, absolute); });
-        if (found == videos.end()) {
-            if (videos.size() >= MaxVideos) throw Failure(L"视频列表最多保存 100 项，请先移除不需要的记录", E_BOUNDS);
-            videos.push_back(absolute);
+        try { absolute = NormalizeVideoPath(path); } catch (const Failure&) { ++result.invalid; continue; }
+        if (!IsFile(absolute)) { ++result.unavailable; continue; }
+        if (std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& video) { return SameVideoPath(video, absolute); })) {
+            ++result.duplicate;
+        } else if (next.videos.size() >= MaxVideos) {
+            ++result.full;
+        } else {
+            next.videos.push_back(absolute);
+            ++result.added;
         }
     }
-    if (first.empty()) throw Failure(L"请选择本地视频文件，例如 MP4（H.264 编码）", E_INVALIDARG);
-    settings_.videos = std::move(videos); Save(); Apply(first);
+    const bool firstVideo = settings_.videos.empty() && paths.size() == 1 && result.added == 1;
+    if (result.added) {
+        next.Save(dataDirectory_);
+        settings_ = std::move(next);
+    }
+    importResult_ = result;
+    if (firstVideo) Apply(settings_.videos.front());
 }
-void App::Apply(const fs::path& path) {
+bool App::Apply(const fs::path& path) {
     const auto requested = NormalizeVideoPath(path);
-    if (!IsFile(requested)) throw Failure(L"找不到原视频，请重新导入：" + requested.wstring(), HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
-    Stop(false); lastError_.clear(); lastCommandError_.clear(); recoveryAttempts_ = 0;
-    settings_.active = requested;
-    RefreshPolicy();
-    if (!autoUnloaded_) OpenWallpaper();
-    Save(); UpdateUi();
+    if (!IsFile(requested)) {
+        ShowFailure(Failure(L"找不到原视频，请重新定位。", MissingVideo), true, requested);
+        return false;
+    }
+    lastError_.clear(); failedVideo_.clear(); lastCommandError_.clear();
+    const bool alreadyActive = SameVideoPath(settings_.active, requested);
+    if (alreadyActive && pendingVideo_.empty() && (wallpaper_ || autoUnloaded_)) return true;
+    Stop(false);
+    pendingVideo_ = alreadyActive ? fs::path{} : requested;
+    recoveryAttempts_ = 0;
+    try {
+        RefreshPolicy();
+        if (!autoUnloaded_) OpenWallpaper();
+    } catch (const Failure& error) {
+        FailPlayback(error);
+        return false;
+    }
+    UpdateUi();
+    return true;
 }
 void App::OpenWallpaper() {
-    if (!IsFile(settings_.active)) throw Failure(L"找不到原视频，请重新导入：" + settings_.active.wstring(), HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+    const auto& path = PlaybackPath();
+    if (!IsFile(path)) throw Failure(L"找不到原视频，请重新定位。", MissingVideo);
     const auto target = FindDesktop();
     wallpaper_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT,
         WallpaperClass, L"WinWallpaper · 视频背景", WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
@@ -155,18 +179,42 @@ void App::OpenWallpaper() {
     CheckWin(wallpaper_ != nullptr, L"创建壁纸窗口失败");
     try {
         AttachToDesktop(wallpaper_, target); ++generation_;
-        player_.Open(wallpaper_, controller_, generation_, settings_.active, settings_.mute, settings_.fit);
+        player_.Open(wallpaper_, controller_, generation_, path, settings_.mute, settings_.fit);
         player_.SetPaused(currentReason_ != PauseReason::None);
+        if (!pendingVideo_.empty()) playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
     } catch (...) { Stop(false); throw; }
 }
 void App::Stop(bool clearActive) {
     stopping_ = true; ++generation_; player_.Close();
     if (wallpaper_ && IsWindow(wallpaper_)) DestroyWindow(wallpaper_);
-    wallpaper_ = nullptr; stopping_ = false; recovering_ = false; autoUnloaded_ = false;
+    wallpaper_ = nullptr; stopping_ = false; recovering_ = false; autoUnloaded_ = false; playbackReadyBy_ = 0;
     if (clearActive) {
-        settings_.active.clear(); lastError_.clear(); lastCommandError_.clear(); settings_.manualPaused = false; policy_.manual = false;
+        pendingVideo_.clear(); settings_.active.clear(); failedVideo_.clear(); lastError_.clear(); lastCommandError_.clear();
+        settings_.manualPaused = false; policy_.manual = false;
         Save(); UpdateUi();
     }
+}
+void App::FailPlayback(const Failure& error) {
+    const auto failed = PlaybackPath();
+    const auto failure = error.code == MissingVideo || (!failed.empty() && !IsFile(failed))
+        ? Failure(L"找不到原视频，请重新定位。", MissingVideo) : error;
+    const bool switching = !pendingVideo_.empty();
+    Stop(false);
+    pendingVideo_.clear();
+    if (!switching) {
+        settings_.active.clear();
+        Save();
+    }
+    if (!settings_.active.empty()) {
+        try {
+            RefreshPolicy();
+            if (!autoUnloaded_) OpenWallpaper();
+        } catch (const Failure& restoreError) {
+            ShowFailure(Failure(failure.message + L" 原壁纸也未能恢复：" + restoreError.message, failure.code), true, failed);
+            return;
+        }
+    }
+    ShowFailure(failure, true, failed);
 }
 void App::Save() { settings_.Save(dataDirectory_); }
 void App::RefreshPolicy() {
@@ -178,19 +226,21 @@ void App::RefreshPolicy() {
     const bool changed = reason != currentReason_;
     currentReason_ = reason;
     if (settings_.releaseOnCover && settings_.pauseFullscreen &&
-        (policy_.fullscreen || policy_.windowCovered) && !settings_.active.empty()) {
+        (policy_.fullscreen || policy_.windowCovered) && !PlaybackPath().empty()) {
         if (!autoUnloaded_) { Stop(false); autoUnloaded_ = true; UpdateUi(); }
     } else if (autoUnloaded_) {
         if (!policy_.manual && !policy_.locked && !policy_.displayOff && !policy_.suspended) {
             autoUnloaded_ = false;
             try { OpenWallpaper(); }
-            catch (const Failure& error) { Stop(false); ShowFailure(error); }
+            catch (const Failure& error) { FailPlayback(error); }
             UpdateUi();
         }
     } else player_.SetPaused(reason != PauseReason::None);
     if (changed) UpdateUi();
 }
-void App::ShowFailure(const Failure& error, bool notify) {
+void App::ShowFailure(const Failure& error, bool notify, const fs::path& video) {
+    failedVideo_ = video;
+    failedVideoMissing_ = error.code == MissingVideo;
     lastError_ = error.message + L"（" + Hex(error.code) + L"）";
     if (notify && !options_.smoke && !options_.testSession) Balloon(lastError_, true);
     UpdateUi();
@@ -239,11 +289,19 @@ void App::TrayMenu() {
     DestroyMenu(menu); PostMessageW(controller_, WM_NULL, 0, 0); if (command) Command(command);
 }
 void App::RecoverDesktop() {
-    if (!recovering_ || autoUnloaded_ || settings_.active.empty() || GetTickCount64() < recoveryAt_) return;
-    if (recoveryAttempts_ >= 3) { recovering_ = false; ShowFailure(Failure(L"桌面恢复失败，请重新应用壁纸", E_FAIL)); return; }
-    const auto path = settings_.active; const UINT attempts = recoveryAttempts_ + 1;
-    try { Apply(path); } catch (const Failure& error) {
-        ShowFailure(error, false); recovering_ = true; recoveryAttempts_ = attempts; recoveryAt_ = GetTickCount64() + 3000;
+    if (!recovering_ || autoUnloaded_ || PlaybackPath().empty() || GetTickCount64() < recoveryAt_) return;
+    recovering_ = false;
+    try {
+        OpenWallpaper();
+        recoveryAttempts_ = 0;
+        UpdateUi();
+    } catch (const Failure& error) {
+        if (error.code == MissingVideo || ++recoveryAttempts_ >= 3) {
+            FailPlayback(error);
+        } else {
+            recovering_ = true;
+            recoveryAt_ = GetTickCount64() + 3000;
+        }
     }
 }
 LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -258,27 +316,51 @@ LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wparam, L
 LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (taskbarCreated_ && message == taskbarCreated_) {
         if (!options_.smoke && !options_.testSession) AddTray();
-        if (!autoUnloaded_ && !settings_.active.empty()) { Stop(false); recovering_ = true; recoveryAttempts_ = 0; recoveryAt_ = GetTickCount64() + 1500; }
+        if (!autoUnloaded_ && !PlaybackPath().empty()) { Stop(false); recovering_ = true; recoveryAttempts_ = 0; recoveryAt_ = GetTickCount64() + 1500; }
         return 0;
     }
     switch (message) {
     case MsgSnapshot: PublishStatus(); return 1;
     case WM_COPYDATA: {
-        ReceiveCommand(ReadCommandPacket(reinterpret_cast<const COPYDATASTRUCT*>(lparam))); return 1;
+        return ReceiveCommand(ReadCommandPacket(reinterpret_cast<const COPYDATASTRUCT*>(lparam))) ? 1 : 0;
     }
     case WM_TIMER:
         if (wparam == TestTimer && smoke_) { try { smoke_->Tick(); } catch (const Failure& error) { smoke_->Fail(error); } }
-        if (wparam == PolicyTimer) { RefreshPolicy(); RecoverDesktop(); } return 0;
+        if (wparam == PolicyTimer) {
+            RefreshPolicy();
+            if (playbackReadyBy_ && GetTickCount64() >= playbackReadyBy_)
+                FailPlayback(Failure(L"视频加载超时，请检查文件是否可读。", HRESULT_FROM_WIN32(ERROR_TIMEOUT)));
+            RecoverDesktop();
+        }
+        return 0;
     case MsgMedia: {
         if (wparam != generation_) return 0;
         const auto packed = static_cast<UINT64>(lparam); const DWORD code = static_cast<DWORD>(packed);
         const HRESULT error = static_cast<HRESULT>(packed >> 32);
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
-            try { player_.Ready(); lastError_.clear(); RefreshPolicy(); UpdateUi(); } catch (...) { Stop(false); throw; }
+            try {
+                player_.Ready();
+                if (failedVideo_.empty()) lastError_.clear();
+                RefreshPolicy(); UpdateUi();
+            }
+            catch (const Failure& readyError) { FailPlayback(readyError); }
+        } else if (code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_CANPLAY) {
+            if (!pendingVideo_.empty() && player_.IsReady() &&
+                (code == MF_MEDIA_ENGINE_EVENT_PLAYING || currentReason_ != PauseReason::None)) {
+                try {
+                    auto next = settings_;
+                    next.active = pendingVideo_;
+                    next.Save(dataDirectory_);
+                    settings_ = std::move(next);
+                    pendingVideo_.clear(); playbackReadyBy_ = 0;
+                } catch (const Failure& saveError) { FailPlayback(saveError); }
+            }
+            UpdateUi();
         } else if (code == MF_MEDIA_ENGINE_EVENT_ERROR || code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
-            Stop(); ShowFailure(Failure(L"视频无法播放，请尝试 H.264 编码的 MP4 文件", FAILED(error) ? error : E_FAIL));
+            FailPlayback(Failure(L"视频无法播放，请检查文件或尝试 H.264 编码的 MP4。", FAILED(error) ? error : E_FAIL));
         } else if (code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST) {
-            Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 1500; recoveryAttempts_ = 0;
+            if (!pendingVideo_.empty()) FailPlayback(Failure(L"加载视频时显卡设备不可用。", FAILED(error) ? error : E_FAIL));
+            else { Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 1500; recoveryAttempts_ = 0; }
         } else UpdateUi();
         return 0;
     }
@@ -286,7 +368,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP) TrayMenu();
         else if (LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) ShowLibrary(); return 0;
     case MsgWallpaperLost:
-        if (wparam == generation_ && !stopping_ && !exiting_ && !autoUnloaded_ && !settings_.active.empty()) { Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 2000; recoveryAttempts_ = 0; } return 0;
+        if (wparam == generation_ && !stopping_ && !exiting_ && !autoUnloaded_ && !PlaybackPath().empty()) { Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 2000; recoveryAttempts_ = 0; } return 0;
     case MsgShow: ShowLibrary(); return 0;
     case MsgPause: if (!policy_.manual) Command(IdPause); return 0;
     case MsgResume: if (policy_.manual) Command(IdPause); return 0;

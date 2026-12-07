@@ -20,10 +20,17 @@ std::string JsonString(const std::wstring& value) {
 }
 }
 void App::PublishStatus() {
+    const bool hasVideoError = lastCommandError_.empty() && !failedVideo_.empty();
     std::ostringstream output;
     output << "{\"Protocol\":" << ProtocolVersion << ",\"ProcessId\":" << GetCurrentProcessId()
         << ",\"Version\":" << JsonString(Version) << ",\"Active\":" << JsonString(settings_.active.wstring())
+        << ",\"PendingVideo\":" << JsonString(pendingVideo_.wstring())
         << ",\"Status\":" << JsonString(Status()) << ",\"Error\":" << JsonString(lastCommandError_.empty() ? lastError_ : lastCommandError_)
+        << ",\"ErrorVideo\":" << JsonString(hasVideoError ? failedVideo_.wstring() : L"")
+        << ",\"ErrorVideoMissing\":" << (hasVideoError && failedVideoMissing_ ? "true" : "false")
+        << ",\"Import\":{\"Added\":" << importResult_.added << ",\"Duplicate\":" << importResult_.duplicate
+        << ",\"Unavailable\":" << importResult_.unavailable << ",\"Invalid\":" << importResult_.invalid
+        << ",\"Full\":" << importResult_.full << '}'
         << ",\"Running\":" << (wallpaper_ || autoUnloaded_ ? "true" : "false")
         << ",\"ResourcesReleased\":" << (autoUnloaded_ ? "true" : "false")
         << ",\"ManualPaused\":" << (policy_.manual ? "true" : "false")
@@ -42,9 +49,11 @@ void App::PublishStatus() {
     WriteDataFile(dataDirectory_ / L"status.json", dataDirectory_ / L"status.pending.json", snapshot);
     lastSnapshot_ = snapshot;
 }
-void App::ReceiveCommand(const std::wstring& text) {
+bool App::ReceiveCommand(const std::wstring& text) {
     const auto command = ParseCommand(text);
     const auto argument = [&]() -> const std::wstring& { return command.arguments.at(0); };
+    lastCommandError_.clear();
+    bool accepted = true;
     switch (command.kind) {
     case CommandKind::Import: {
         std::vector<fs::path> paths;
@@ -55,14 +64,31 @@ void App::ReceiveCommand(const std::wstring& text) {
         const auto path = NormalizeVideoPath(argument());
         const auto found = std::find_if(settings_.videos.begin(), settings_.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
         if (found == settings_.videos.end()) throw Failure(L"请先导入该视频", E_INVALIDARG);
-        Apply(*found); break;
+        accepted = Apply(*found); break;
     }
     case CommandKind::Remove: {
         const auto path = NormalizeVideoPath(argument());
-        if (SameVideoPath(settings_.active, path)) Stop();
-        std::erase_if(settings_.videos, [&](const fs::path& entry) { return SameVideoPath(entry, path); });
-        Save(); break;
+        auto next = settings_;
+        const bool removingPending = SameVideoPath(pendingVideo_, path);
+        const bool removingActive = SameVideoPath(next.active, path);
+        if (removingActive) next.active.clear();
+        if (removingActive && pendingVideo_.empty()) next.manualPaused = false;
+        std::erase_if(next.videos, [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        next.Save(dataDirectory_);
+        settings_ = std::move(next);
+        if (removingPending) {
+            Stop(false);
+            pendingVideo_.clear();
+            if (!settings_.active.empty()) Apply(settings_.active);
+        } else if (removingActive && pendingVideo_.empty()) {
+            Stop(false);
+            policy_.manual = settings_.manualPaused;
+        }
+        if (SameVideoPath(failedVideo_, path)) { failedVideo_.clear(); lastError_.clear(); }
+        break;
     }
+    case CommandKind::Relocate:
+        accepted = Relocate(argument(), command.arguments.at(1)); break;
     case CommandKind::Pause:
     case CommandKind::Resume:
         policy_.manual = command.kind == CommandKind::Pause;
@@ -84,7 +110,30 @@ void App::ReceiveCommand(const std::wstring& text) {
         player_.SetFit(fit); settings_.fit = fit; Save(); break;
     }
     }
-    lastCommandError_.clear();
     UpdateUi(); PublishStatus();
+    return accepted;
+}
+bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
+    const auto original = NormalizeVideoPath(oldPath);
+    const auto replacement = NormalizeVideoPath(newPath);
+    auto next = settings_;
+    const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
+        [&](const fs::path& video) { return SameVideoPath(video, original); });
+    if (entry == next.videos.end()) throw Failure(L"原视频已从视频库移除。", E_INVALIDARG);
+    if (IsFile(original)) throw Failure(L"原视频已可用，请直接应用。", E_INVALIDARG);
+    if (!IsFile(replacement)) {
+        ShowFailure(Failure(L"选定的文件不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)), false, original);
+        return false;
+    }
+    const bool retry = SameVideoPath(PlaybackPath(), original) ||
+        (pendingVideo_.empty() && failedVideoMissing_ && SameVideoPath(failedVideo_, original));
+    if (std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& video) { return SameVideoPath(video, replacement); }))
+        next.videos.erase(entry);
+    else *entry = replacement;
+    if (SameVideoPath(next.active, original)) next.active.clear();
+    next.Save(dataDirectory_);
+    settings_ = std::move(next);
+    if (SameVideoPath(failedVideo_, original)) { failedVideo_.clear(); lastError_.clear(); }
+    return !retry || Apply(replacement);
 }
 }
