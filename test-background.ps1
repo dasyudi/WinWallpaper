@@ -13,6 +13,15 @@ if (-not $grid -or $grid.SelectSingleNode('ancestor::*[local-name()="ScrollViewe
 }
 'PASS GridView retains bounded scrolling and ItemsWrapGrid virtualization' |
     Set-Content -LiteralPath (Join-Path $reports 'layout-test.txt') -Encoding utf8
+if ($markup.SelectSingleNode('//*[@*[local-name()="Name"]="MuteToggle" or @*[local-name()="Name"]="FitSelector"]')) {
+    throw '画面适配和静音只能出现在单张壁纸设置中。'
+}
+$settingsProcess = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe') -ArgumentList @('--settings-test', ('"' + $reports + '"')) -PassThru -WindowStyle Hidden
+try {
+    if (-not $settingsProcess.WaitForExit(15000)) { $settingsProcess.Kill(); $null = $settingsProcess.WaitForExit(5000); throw '单张壁纸设置测试超时。' }
+    Get-Content -LiteralPath (Join-Path $reports 'wallpaper-settings-test.txt') -Encoding UTF8
+    if ($settingsProcess.ExitCode -ne 0) { throw '单张壁纸设置测试失败。' }
+} finally { $settingsProcess.Dispose() }
 & $dotnet test (Join-Path $PSScriptRoot 'tests\Wallpaper.Tests\Wallpaper.Tests.csproj') -c Release --results-directory $reports --logger 'trx;LogFileName=background-tests.trx' --verbosity minimal
 if ($LASTEXITCODE -ne 0) { throw '后台逻辑或便携依赖检查失败。' }
 $core = Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe'

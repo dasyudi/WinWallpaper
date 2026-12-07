@@ -33,6 +33,7 @@ public:
     const Settings& Configuration() const { return settings_; }
     const std::wstring& LastError() const { return lastError_; }
     friend class SmokeTest;
+    friend int RunSettingsTest(const fs::path& directory);
 private:
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
@@ -42,6 +43,7 @@ private:
     void Command(UINT id);
     bool ReceiveCommand(const std::wstring& text);
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
+    void SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences);
     void AddTray();
     void UpdateTray();
     void TrayMenu();

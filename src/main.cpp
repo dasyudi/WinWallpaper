@@ -21,6 +21,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             const auto& arg = arguments[i];
             if (arg == L"--fullscreen-probe") return RunFullscreenProbe();
             else if (arg == L"--startup-test" && i + 1 < arguments.size()) return RunStartupTest(fs::path(arguments[++i]));
+            else if (arg == L"--settings-test" && i + 1 < arguments.size()) return RunSettingsTest(fs::path(arguments[++i]));
             else if (arg == L"--maximized-probe") return RunMaximizedProbe();
             else if (arg == L"--coverage-probe" && i + 1 < arguments.size()) {
                 const auto mode = std::stoi(arguments[++i]);

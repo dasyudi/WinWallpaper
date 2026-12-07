@@ -47,8 +47,16 @@ Settings Settings::Load(const fs::path& directory) {
         const auto path = Read(file, L"Library", std::to_wstring(i).c_str());
         try {
             const auto normalized = NormalizeVideoPath(path);
-            if (std::none_of(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+            if (std::none_of(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); })) {
                 value.videos.push_back(normalized);
+                WallpaperPreferences preferences{value.mute, value.fit};
+                const auto section = L"Wallpaper" + std::to_wstring(i);
+                const auto muted = Read(file, section.c_str(), L"Mute");
+                if (muted == L"0" || muted == L"1") preferences.mute = muted == L"1";
+                const auto mode = Read(file, section.c_str(), L"Fit");
+                if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
+                value.wallpaperOptions.push_back({normalized, preferences});
+            }
         } catch (const Failure&) { /* Ignore invalid entries without losing the remaining library. */ }
     }
     try { value.active = NormalizeVideoPath(value.active); } catch (const Failure&) { value.active.clear(); }
@@ -68,9 +76,33 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";
     for (size_t i = 0; i < videos.size(); ++i)
         output << i << L'=' << NormalizeVideoPath(videos[i]).native() << L"\r\n";
+    for (size_t i = 0; i < videos.size(); ++i) {
+        const auto preferences = PreferencesFor(videos[i]);
+        output << L"[Wallpaper" << i << L"]\r\nMute=" << (preferences.mute ? 1 : 0)
+            << L"\r\nFit=" << static_cast<int>(preferences.fit) << L"\r\n";
+    }
     const auto data = output.str();
     WriteDataFile(directory / L"settings.ini", directory / L"settings.pending.ini",
         {reinterpret_cast<const char*>(data.data()), data.size() * sizeof(wchar_t)});
+}
+WallpaperPreferences Settings::PreferencesFor(const fs::path& path) const {
+    const auto entry = std::find_if(wallpaperOptions.begin(), wallpaperOptions.end(),
+        [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
+    return entry == wallpaperOptions.end() ? WallpaperPreferences{mute, fit} : entry->preferences;
+}
+void Settings::SetPreferences(const fs::path& path, WallpaperPreferences preferences) {
+    const auto normalized = NormalizeVideoPath(path);
+    if (std::none_of(videos.begin(), videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+        throw Failure(L"壁纸已从视频库移除", E_INVALIDARG);
+    if (preferences.fit < FitMode::Fill || preferences.fit > FitMode::Stretch)
+        throw Failure(L"画面适配参数无效", E_INVALIDARG);
+    const auto entry = std::find_if(wallpaperOptions.begin(), wallpaperOptions.end(),
+        [&](const WallpaperOptions& option) { return SameVideoPath(option.path, normalized); });
+    if (entry == wallpaperOptions.end()) wallpaperOptions.push_back({normalized, preferences});
+    else entry->preferences = preferences;
+}
+void Settings::ForgetPreferences(const fs::path& path) {
+    std::erase_if(wallpaperOptions, [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
 }
 StartupState ReadStartupState(const wchar_t* runKey) {
     std::wstring value(32768, L'\0');

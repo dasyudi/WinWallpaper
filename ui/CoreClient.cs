@@ -13,6 +13,12 @@ public sealed record ImportReport
     public int Full { get; init; }
 }
 
+public sealed record WallpaperPreferences
+{
+    public bool Muted { get; init; } = true;
+    public int Fit { get; init; }
+}
+
 public sealed record CoreState
 {
     public int Protocol { get; init; }
@@ -35,6 +41,7 @@ public sealed record CoreState
     public bool StartupNeedsUpdate { get; init; }
     public int Fit { get; init; }
     public string[] Videos { get; init; } = [];
+    public WallpaperPreferences[] VideoSettings { get; init; } = [];
 }
 
 internal sealed class CoreCommandException(CoreState state) : IOException(
@@ -140,7 +147,11 @@ internal sealed class CoreClient
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
                 state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos))
             throw new IOException("播放器状态包含无效数据。");
+        if (state.VideoSettings is null || state.VideoSettings.Length != state.Videos.Length ||
+            state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2))
+            throw new IOException("壁纸设置与视频库不匹配，请重新打开 WinWallpaper。");
         var paths = state.Videos.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (paths.Length != state.Videos.Length) throw new IOException("视频库包含重复路径。");
         static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
             throw new IOException("播放器状态包含无效的视频路径。");
         var active = Normalize(state.Active);

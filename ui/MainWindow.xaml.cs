@@ -86,14 +86,12 @@ public sealed partial class MainWindow : Window
             PauseButton.IsEnabled = StopButton.IsEnabled = next.Running;
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
-            MuteToggle.IsOn = next.Muted;
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             StartupToggle.IsOn = next.Startup;
             StartupDescription.Text = next.StartupNeedsUpdate
                 ? "现有启动项未指向当前版本，请更新，或关闭开机启动。"
                 : "登录 Windows 后，在托盘中恢复壁纸";
             StartupUpdateButton.Visibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
-            FitSelector.SelectedIndex = Math.Clamp(next.Fit, 0, 2);
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
                 if (next.Error.Length > 0) ShowCoreError(next);
@@ -112,6 +110,8 @@ public sealed partial class MainWindow : Window
                 if (selected is not null && videos.Contains(selected)) VideosGrid.SelectedItem = selected;
             }
             UpdateApplyButton();
+            for (var index = 0; index < videos.Count; ++index)
+                videos[index].SetPreferences(index < next.VideoSettings.Length ? next.VideoSettings[index] : new WallpaperPreferences());
             foreach (var item in videos) item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
             VideoCount.Text = $"{videos.Count} 个视频";
             EmptyState.Visibility = videos.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -352,7 +352,6 @@ public sealed partial class MainWindow : Window
     }
     private async void Pause_Click(object sender, RoutedEventArgs args) => await SendAsync(state.ManualPaused ? "resume" : "pause");
     private async void Stop_Click(object sender, RoutedEventArgs args) => await SendAsync("stop");
-    private async void Mute_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute", MuteToggle.IsOn ? "1" : "0"); }
     private async void Coverage_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && CoverageSelector.SelectedIndex >= 0) await SendAsync("coverage", CoverageSelector.SelectedIndex.ToString()); }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }
     private async void StartupUpdate_Click(object sender, RoutedEventArgs args)
@@ -361,7 +360,6 @@ public sealed partial class MainWindow : Window
         try { await SendAsync("startup", "1"); }
         finally { if (!closing) StartupUpdateButton.IsEnabled = true; }
     }
-    private async void Fit_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && FitSelector.SelectedIndex >= 0) await SendAsync("fit", FitSelector.SelectedIndex.ToString()); }
     private void Navigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (LibraryPage is null) return;

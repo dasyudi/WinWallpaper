@@ -11,6 +11,9 @@ public sealed class VideoItem : INotifyPropertyChanged
 {
     public string Path { get; }
     public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
+    public int Fit { get; private set; }
+    public bool Muted { get; private set; } = true;
+    internal void SetPreferences(WallpaperPreferences preferences) { Fit = preferences.Fit; Muted = preferences.Muted; }
     private ImageSource? thumbnail;
     public ImageSource? Thumbnail { get => thumbnail; private set { thumbnail = value; Changed(nameof(Thumbnail)); } }
     private string details;

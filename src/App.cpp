@@ -107,7 +107,7 @@ std::wstring App::Status() const {
     case PauseReason::Fullscreen: return L"已自动暂停 · 主屏有全屏应用";
     case PauseReason::WindowCovered: return L"已自动暂停 · 主屏被窗口覆盖";
     default: return L"正在播放 · " + std::to_wstring(player_.Width()) + L" × " + std::to_wstring(player_.Height()) +
-        (settings_.mute ? L" · 静音循环" : L" · 循环播放");
+        (settings_.PreferencesFor(PlaybackPath()).mute ? L" · 静音循环" : L" · 循环播放");
     }
 }
 void App::UpdateUi() { UpdateTray(); }
@@ -124,6 +124,7 @@ void App::Import(const std::vector<fs::path>& paths) {
             ++result.full;
         } else {
             next.videos.push_back(absolute);
+            next.SetPreferences(absolute, {});
             ++result.added;
         }
     }
@@ -168,7 +169,8 @@ void App::OpenWallpaper() {
     CheckWin(wallpaper_ != nullptr, L"创建壁纸窗口失败");
     try {
         AttachToDesktop(wallpaper_, target); ++generation_;
-        player_.Open(wallpaper_, controller_, generation_, path, settings_.mute, settings_.fit);
+        const auto preferences = settings_.PreferencesFor(path);
+        player_.Open(wallpaper_, controller_, generation_, path, preferences.mute, preferences.fit);
         player_.SetPaused(currentReason_ != PauseReason::None);
         if (!pendingVideo_.empty()) playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
     } catch (...) { Stop(false); throw; }

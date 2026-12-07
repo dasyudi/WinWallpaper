@@ -3,14 +3,27 @@
 #include "Protocol.h"
 namespace qj {
 enum class FitMode { Fill, Fit, Stretch };
+struct WallpaperPreferences {
+    bool mute{true};
+    FitMode fit{FitMode::Fill};
+};
+struct WallpaperOptions {
+    fs::path path;
+    WallpaperPreferences preferences;
+};
 struct Settings {
     std::vector<fs::path> videos;
     fs::path active;
+    // Retained only as migration defaults for settings from older versions.
     bool mute{true};
     bool pauseFullscreen{true};
     bool releaseOnCover{};
     bool manualPaused{};
     FitMode fit{FitMode::Fill};
+    std::vector<WallpaperOptions> wallpaperOptions;
+    WallpaperPreferences PreferencesFor(const fs::path& path) const;
+    void SetPreferences(const fs::path& path, WallpaperPreferences preferences);
+    void ForgetPreferences(const fs::path& path);
     static Settings Load(const fs::path& directory);
     void Save(const fs::path& directory) const;
 };

@@ -31,8 +31,7 @@ public sealed partial class MainWindow
             {
                 Root.RequestedTheme = theme;
                 Navigation.ApplyTemplate();
-                FitSelector.ApplyTemplate();
-                MuteToggle.ApplyTemplate();
+                CoverageSelector.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
@@ -56,6 +55,19 @@ public sealed partial class MainWindow
             Expect(item.Thumbnail is not null, "Windows video properties and thumbnail extraction work");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true, StartupNeedsUpdate = true });
             Expect(videos.Count == 1 && StartupUpdateButton.Visibility == Visibility.Visible, "library and startup repair state apply");
+            var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
+            ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false }] });
+            var firstMenu = CreateWallpaperMenu(videos[0]);
+            var secondMenu = CreateWallpaperMenu(videos[1]);
+            var firstModes = ((MenuFlyoutSubItem)firstMenu.Items[2]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
+            var secondModes = ((MenuFlyoutSubItem)secondMenu.Items[2]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
+            Expect(firstModes.Length == 3 && firstModes[0].IsChecked && secondModes[2].IsChecked &&
+                firstModes[0].GroupName != secondModes[0].GroupName, "wallpaper fit menu choices are independent radio groups");
+            Expect(((ToggleMenuFlyoutItem)firstMenu.Items[3]).IsChecked && !((ToggleMenuFlyoutItem)secondMenu.Items[3]).IsChecked,
+                "each wallpaper context menu shows its own mute preference");
+            Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
+                ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate,
+                "editing an inactive wallpaper targets its own path");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
             Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");

@@ -190,9 +190,9 @@ public sealed partial class MainWindow
             await AwaitState(value => !value.ManualPaused);
             Expect(PauseLabel.Text == "暂停", "native WinUI resume button resumes core playback");
             Navigation.SelectedItem = Navigation.MenuItems[1];
-            MuteToggle.IsOn = false;
+            ApplyState(await core.SendAsync("video-mute", options.Video, "0"));
             await AwaitState(value => !value.Muted);
-            Expect(!MuteToggle.IsOn, "ToggleSwitch persists mute preference through native IPC");
+            Expect(!((ToggleMenuFlyoutItem)CreateWallpaperMenu(videos[0]).Items[3]).IsChecked, "wallpaper context menu reflects its persisted mute preference");
             CoverageSelector.SelectedIndex = 2;
             await AwaitState(value => value.PauseFullscreen && value.ReleaseOnCover);
             Expect(CoverageSelector.SelectedIndex == 2, "ComboBox persists stop and release resources choice");
@@ -223,9 +223,9 @@ public sealed partial class MainWindow
             CoverageSelector.SelectedIndex = 0;
             await AwaitState(value => !value.PauseFullscreen);
             Expect(CoverageSelector.SelectedIndex == 0, "ComboBox permits continued playback while covered");
-            FitSelector.SelectedIndex = 1;
+            ApplyState(await core.SendAsync("video-fit", options.Video, "1"));
             await AwaitState(value => value.Fit == 1);
-            Expect(FitSelector.SelectedIndex == 1, "ComboBox applies native fit mode");
+            Expect(((RadioMenuFlyoutItem)((MenuFlyoutSubItem)CreateWallpaperMenu(videos[0]).Items[2]).Items[1]).IsChecked, "wallpaper context menu reflects its persisted fit mode");
             CoverageSelector.SelectedIndex = 2;
             await AwaitState(value => value.PauseFullscreen && value.ReleaseOnCover);
             Root.RequestedTheme = ElementTheme.Light;

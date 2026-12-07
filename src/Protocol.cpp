@@ -17,7 +17,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         throw Failure(L"管理界面命令包含无效字符", E_INVALIDARG);
     const auto separator = text.find(L'\n');
     const auto name = text.substr(0, separator);
-    struct Definition { std::wstring_view name; CommandKind kind; size_t minimum, maximum; int range; };
+    struct Definition { std::wstring_view name; CommandKind kind; size_t minimum, maximum; int range; size_t rangeArgument{}; };
     constexpr Definition definitions[] = {
         {L"import", CommandKind::Import, 1, MaxVideos, -1},
         {L"apply", CommandKind::Apply, 1, 1, -1}, {L"remove", CommandKind::Remove, 1, 1, -1},
@@ -25,7 +25,8 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"pause", CommandKind::Pause, 0, 0, -1}, {L"resume", CommandKind::Resume, 0, 0, -1},
         {L"stop", CommandKind::Stop, 0, 0, -1}, {L"mute", CommandKind::Mute, 1, 1, 1},
         {L"fullscreen", CommandKind::Fullscreen, 1, 1, 1}, {L"coverage", CommandKind::Coverage, 1, 1, 2},
-        {L"startup", CommandKind::Startup, 1, 1, 1}, {L"fit", CommandKind::Fit, 1, 1, 2}
+        {L"startup", CommandKind::Startup, 1, 1, 1}, {L"fit", CommandKind::Fit, 1, 1, 2},
+        {L"video-mute", CommandKind::VideoMute, 2, 2, 1, 1}, {L"video-fit", CommandKind::VideoFit, 2, 2, 2, 1}
     };
     const auto found = std::find_if(std::begin(definitions), std::end(definitions),
         [&](const Definition& definition) { return definition.name == name; });
@@ -42,8 +43,8 @@ ParsedCommand ParseCommand(std::wstring_view text) {
     }
     if (result.arguments.size() < found->minimum)
         throw Failure(L"管理界面参数不完整", E_INVALIDARG);
-    if (found->range >= 0 && (result.arguments[0].size() != 1 || result.arguments[0][0] < L'0' ||
-        result.arguments[0][0] > L'0' + found->range))
+    if (found->range >= 0 && (result.arguments[found->rangeArgument].size() != 1 || result.arguments[found->rangeArgument][0] < L'0' ||
+        result.arguments[found->rangeArgument][0] > L'0' + found->range))
         throw Failure(L"设置参数无效", E_INVALIDARG);
     return result;
 }

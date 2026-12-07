@@ -22,6 +22,7 @@ std::string JsonString(const std::wstring& value) {
 void App::PublishStatus() {
     const bool hasVideoError = lastCommandError_.empty() && !failedVideo_.empty();
     const auto startup = options_.smoke || options_.testSession ? StartupState::Disabled : ReadStartupState();
+    const auto preferences = settings_.PreferencesFor(PlaybackPath());
     std::ostringstream output;
     output << "{\"Protocol\":" << ProtocolVersion << ",\"ProcessId\":" << GetCurrentProcessId()
         << ",\"Version\":" << JsonString(Version) << ",\"Active\":" << JsonString(settings_.active.wstring())
@@ -35,15 +36,21 @@ void App::PublishStatus() {
         << ",\"Running\":" << (wallpaper_ || autoUnloaded_ ? "true" : "false")
         << ",\"ResourcesReleased\":" << (autoUnloaded_ ? "true" : "false")
         << ",\"ManualPaused\":" << (policy_.manual ? "true" : "false")
-        << ",\"Muted\":" << (settings_.mute ? "true" : "false")
+        << ",\"Muted\":" << (preferences.mute ? "true" : "false")
         << ",\"PauseFullscreen\":" << (settings_.pauseFullscreen ? "true" : "false")
         << ",\"ReleaseOnCover\":" << (settings_.releaseOnCover ? "true" : "false")
         << ",\"Startup\":" << (startup != StartupState::Disabled ? "true" : "false")
         << ",\"StartupNeedsUpdate\":" << (startup == StartupState::NeedsUpdate ? "true" : "false")
-        << ",\"Fit\":" << static_cast<int>(settings_.fit) << ",\"Videos\":[";
+        << ",\"Fit\":" << static_cast<int>(preferences.fit) << ",\"Videos\":[";
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
         if (i) output << ',';
         output << JsonString(settings_.videos[i].wstring());
+    }
+    output << "],\"VideoSettings\":[";
+    for (size_t i = 0; i < settings_.videos.size(); ++i) {
+        if (i) output << ',';
+        const auto item = settings_.PreferencesFor(settings_.videos[i]);
+        output << "{\"Muted\":" << (item.mute ? "true" : "false") << ",\"Fit\":" << static_cast<int>(item.fit) << '}';
     }
     output << "]}";
     const auto snapshot = output.str();
@@ -76,6 +83,7 @@ bool App::ReceiveCommand(const std::wstring& text) {
         if (removingActive) next.active.clear();
         if (removingActive && pendingVideo_.empty()) next.manualPaused = false;
         std::erase_if(next.videos, [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        next.ForgetPreferences(path);
         next.Save(dataDirectory_);
         settings_ = std::move(next);
         if (removingPending) {
@@ -96,8 +104,20 @@ bool App::ReceiveCommand(const std::wstring& text) {
         policy_.manual = command.kind == CommandKind::Pause;
         settings_.manualPaused = policy_.manual; RefreshPolicy(); Save(); break;
     case CommandKind::Stop: Stop(); break;
-    case CommandKind::Mute:
-        player_.SetMuted(argument() == L"1"); settings_.mute = argument() == L"1"; Save(); break;
+    case CommandKind::Mute: {
+        if (PlaybackPath().empty()) { settings_.mute = argument() == L"1"; Save(); break; }
+        auto preferences = settings_.PreferencesFor(PlaybackPath());
+        preferences.mute = argument() == L"1";
+        SetWallpaperPreferences(PlaybackPath(), preferences); break;
+    }
+    case CommandKind::VideoMute:
+    case CommandKind::VideoFit: {
+        const auto path = NormalizeVideoPath(argument());
+        auto preferences = settings_.PreferencesFor(path);
+        if (command.kind == CommandKind::VideoMute) preferences.mute = command.arguments[1] == L"1";
+        else preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
+        SetWallpaperPreferences(path, preferences); break;
+    }
     case CommandKind::Fullscreen:
         settings_.pauseFullscreen = argument() == L"1"; RefreshPolicy(); Save(); break;
     case CommandKind::Coverage:
@@ -109,11 +129,28 @@ bool App::ReceiveCommand(const std::wstring& text) {
         SetStartupEnabled(argument() == L"1"); break;
     case CommandKind::Fit: {
         const auto fit = static_cast<FitMode>(argument()[0] - L'0');
-        player_.SetFit(fit); settings_.fit = fit; Save(); break;
+        if (PlaybackPath().empty()) { settings_.fit = fit; Save(); break; }
+        auto preferences = settings_.PreferencesFor(PlaybackPath());
+        preferences.fit = fit;
+        SetWallpaperPreferences(PlaybackPath(), preferences); break;
     }
     }
     UpdateUi(); PublishStatus();
     return accepted;
+}
+void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences) {
+    auto next = settings_;
+    next.SetPreferences(path, preferences);
+    const bool current = SameVideoPath(PlaybackPath(), path);
+    const auto previous = settings_.PreferencesFor(path);
+    try {
+        if (current) { player_.SetFit(preferences.fit); player_.SetMuted(preferences.mute); }
+        next.Save(dataDirectory_);
+    } catch (...) {
+        if (current) { try { player_.SetFit(previous.fit); player_.SetMuted(previous.mute); } catch (...) {} }
+        throw;
+    }
+    settings_ = std::move(next);
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
     const auto original = NormalizeVideoPath(oldPath);
@@ -129,9 +166,11 @@ bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
     }
     const bool retry = SameVideoPath(PlaybackPath(), original) ||
         (pendingVideo_.empty() && failedVideoMissing_ && SameVideoPath(failedVideo_, original));
+    const auto preferences = next.PreferencesFor(original);
     if (std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& video) { return SameVideoPath(video, replacement); }))
         next.videos.erase(entry);
-    else *entry = replacement;
+    else { *entry = replacement; next.SetPreferences(replacement, preferences); }
+    next.ForgetPreferences(original);
     if (SameVideoPath(next.active, original)) next.active.clear();
     next.Save(dataDirectory_);
     settings_ = std::move(next);

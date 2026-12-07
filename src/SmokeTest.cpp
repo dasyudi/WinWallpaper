@@ -297,6 +297,101 @@ int RunStartupTest(const fs::path& directory) {
     report.flush();
     return failed || !report ? 1 : 0;
 }
+int RunSettingsTest(const fs::path& directory) {
+    fs::create_directories(directory);
+    std::ofstream report(directory / L"wallpaper-settings-test.txt", std::ios::trunc);
+    if (!report) return 1;
+    bool failed{};
+    const auto Expect = [&](bool condition, const char* name) {
+        report << (condition ? "PASS " : "FAIL ") << name << '\n';
+        report.flush();
+        if (!condition) failed = true;
+    };
+    try {
+        const auto data = fs::absolute(directory / (L"settings-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
+        const auto first = data / L"中文 壁纸 A.mp4", second = data / L"壁纸 B.mp4";
+        Settings value;
+        value.videos = {first, second}; value.active = first;
+        value.mute = false; value.fit = FitMode::Fit;
+        value.pauseFullscreen = false; value.releaseOnCover = true; value.manualPaused = true;
+        value.Save(data);
+        for (const auto* section : {L"Wallpaper0", L"Wallpaper1"})
+            CheckWin(WritePrivateProfileStringW(section, nullptr, nullptr, (data / L"settings.ini").c_str()), L"准备旧版壁纸设置失败");
+        value = Settings::Load(data);
+        Expect(!value.PreferencesFor(first).mute && value.PreferencesFor(first).fit == FitMode::Fit &&
+            !value.PreferencesFor(second).mute && value.PreferencesFor(second).fit == FitMode::Fit, "legacy global fit and mute migrate to each existing wallpaper");
+        value.SetPreferences(first, {false, FitMode::Stretch});
+        value.SetPreferences(second, {true, FitMode::Fill});
+        value.Save(data);
+        auto loaded = Settings::Load(data);
+        Expect(loaded.PreferencesFor(first).fit == FitMode::Stretch && !loaded.PreferencesFor(first).mute &&
+            loaded.PreferencesFor(second).fit == FitMode::Fill && loaded.PreferencesFor(second).mute, "different wallpaper preferences survive a save and reload");
+        Expect(!loaded.pauseFullscreen && loaded.releaseOnCover && loaded.manualPaused, "wallpaper preferences leave global behavior unchanged");
+        auto upper = first.wstring(); std::transform(upper.begin(), upper.end(), upper.begin(), towupper);
+        Expect(loaded.PreferencesFor(upper).fit == FitMode::Stretch, "wallpaper preference lookup follows Windows case-insensitive paths");
+        CheckWin(WritePrivateProfileStringW(L"Wallpaper1", L"Fit", L"99", (data / L"settings.ini").c_str()), L"准备损坏适配设置失败");
+        CheckWin(WritePrivateProfileStringW(L"Wallpaper1", L"Mute", L"invalid", (data / L"settings.ini").c_str()), L"准备损坏静音设置失败");
+        const auto invalid = Settings::Load(data);
+        Expect(invalid.PreferencesFor(second).fit == FitMode::Fit && !invalid.PreferencesFor(second).mute &&
+            invalid.PreferencesFor(first).fit == FitMode::Stretch, "invalid individual values fall back without changing neighboring wallpapers");
+        value.Save(data);
+        App app(Options{.testSession = true, .dataDirectory = data});
+        app.ReceiveCommand(L"video-fit\n" + second.wstring() + L"\n2");
+        Expect(app.settings_.PreferencesFor(second).fit == FitMode::Stretch && app.settings_.PreferencesFor(second).mute &&
+            app.settings_.PreferencesFor(first).fit == FitMode::Stretch && !app.settings_.PreferencesFor(first).mute,
+            "editing inactive wallpaper fit preserves its mute and the current wallpaper");
+        app.ReceiveCommand(L"video-mute\n" + second.wstring() + L"\n0");
+        Expect(!app.settings_.PreferencesFor(second).mute && app.settings_.PreferencesFor(second).fit == FitMode::Stretch,
+            "separate mute command preserves the latest fit selection");
+        app.ReceiveCommand(L"video-fit\n" + first.wstring() + L"\n1");
+        app.ReceiveCommand(L"video-mute\n" + first.wstring() + L"\n1");
+        Expect(app.settings_.PreferencesFor(first).mute && app.settings_.PreferencesFor(first).fit == FitMode::Fit &&
+            !app.settings_.PreferencesFor(second).mute, "editing the current wallpaper does not modify another wallpaper");
+        app.settings_.active = second; app.PublishStatus();
+        fs::copy_file(data / L"status.json", directory / L"settings-status.json", fs::copy_options::overwrite_existing);
+        Expect(!app.settings_.PreferencesFor(app.PlaybackPath()).mute && app.settings_.PreferencesFor(app.PlaybackPath()).fit == FitMode::Stretch,
+            "switching wallpaper selection restores that wallpaper's preferences");
+        app.settings_.active = first;
+        const auto Rejected = [&](const std::wstring& command) {
+            try { app.ReceiveCommand(command); } catch (const Failure&) { return true; }
+            return false;
+        };
+        Expect(Rejected(L"video-fit\n" + second.wstring() + L"\n3") && Rejected(L"video-mute\n" + second.wstring() + L"\n2") &&
+            Rejected(L"video-fit\n" + second.wstring() + L"\n0\nextra"), "invalid per-wallpaper command values and extra arguments are rejected");
+        Expect(Rejected(L"video-mute\n" + (data / L"unknown.mp4").wstring() + L"\n1"), "wallpapers outside the library cannot acquire settings");
+        fs::create_directory(data / L"settings.pending.ini");
+        const bool saveRejected = Rejected(L"video-fit\n" + first.wstring() + L"\n0");
+        fs::remove(data / L"settings.pending.ini");
+        Expect(saveRejected && app.settings_.PreferencesFor(first).fit == FitMode::Fit &&
+            Settings::Load(data).PreferencesFor(first).fit == FitMode::Fit, "failed persistence leaves memory and saved wallpaper preferences unchanged");
+        const auto imported = data / L"新导入.mp4", relocated = data / L"重新定位.mp4";
+        { std::ofstream file(imported, std::ios::binary); }
+        { std::ofstream file(relocated, std::ios::binary); }
+        app.Import({imported});
+        Expect(app.settings_.PreferencesFor(imported).mute && app.settings_.PreferencesFor(imported).fit == FitMode::Fill,
+            "new wallpapers start muted and filled independently of legacy defaults");
+        app.Relocate(second, relocated);
+        Expect(!app.settings_.PreferencesFor(relocated).mute && app.settings_.PreferencesFor(relocated).fit == FitMode::Stretch &&
+            std::none_of(app.settings_.wallpaperOptions.begin(), app.settings_.wallpaperOptions.end(), [&](const WallpaperOptions& entry) { return SameVideoPath(entry.path, second); }),
+            "relocating a missing wallpaper transfers and cleans its settings");
+        fs::remove(relocated);
+        app.Relocate(relocated, imported);
+        Expect(app.settings_.PreferencesFor(imported).mute && app.settings_.PreferencesFor(imported).fit == FitMode::Fill,
+            "relocating to an existing library item keeps the destination preferences");
+        app.ReceiveCommand(L"remove\n" + imported.wstring());
+        loaded = Settings::Load(data);
+        Expect(loaded.videos.size() == 1 && loaded.wallpaperOptions.size() == 1 && loaded.PreferencesFor(first).fit == FitMode::Fit,
+            "removal cleans preferences and preserves remaining settings after index changes");
+        Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
+    } catch (const Failure& error) {
+        report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;
+    } catch (const std::exception& error) {
+        report << "FAIL " << error.what() << '\n'; failed = true;
+    }
+    report << (failed ? "RESULT FAIL\n" : "RESULT PASS\n");
+    report.flush();
+    return failed || !report ? 1 : 0;
+}
 void SmokeTest::Expect(bool condition, const char* name) {
     report_ << (condition ? "PASS " : "FAIL ") << name << '\n';
     report_.flush();
@@ -558,7 +653,7 @@ void SmokeTest::Tick() {
         if (!player.IsReady() && elapsed < 12000) return;
         Expect(player.IsReady() && !player.IsPaused() && !app_.autoUnloaded_ && app_.lastError_.empty(),
             "resuming on the desktop reloads and plays the released video");
-        Expect(player.IsMuted() == app_.settings_.mute && player.Loops(), "automatic reload preserves mute and loop preferences");
+        Expect(player.IsMuted() == app_.settings_.PreferencesFor(app_.PlaybackPath()).mute && player.Loops(), "automatic reload preserves per-wallpaper mute and loop preferences");
         ShowWindow(fullscreen_, SW_SHOWMAXIMIZED);
         stage_ = 20; stageTime_ = now; break;
     case 20:
