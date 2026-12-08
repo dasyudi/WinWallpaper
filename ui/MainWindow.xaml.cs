@@ -84,13 +84,15 @@ public sealed partial class MainWindow : Window
         updating = true;
         try
         {
-            CurrentTitle.Text = string.IsNullOrEmpty(next.Active) ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(next.Active);
-            PlaybackStatus.Text = next.Status;
-            bool displayingImage = VideoItem.IsImagePath(next.PendingVideo.Length == 0 ? next.Active : next.PendingVideo);
+            var hasPendingWallpaper = next.PendingVideo.Length != 0;
+            var displayedWallpaper = hasPendingWallpaper ? next.PendingVideo : next.Active;
+            CurrentTitle.Text = displayedWallpaper.Length == 0 ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(displayedWallpaper);
+            PlaybackStatus.Text = hasPendingWallpaper && next.ResourcesReleased ? $"等待应用 · {next.Status}" : next.Status;
+            bool displayingImage = VideoItem.IsImagePath(displayedWallpaper);
             PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
             PauseButton.IsEnabled = next.Running && !displayingImage;
             StopButton.IsEnabled = next.Running;
-            CurrentPlaceholder.Glyph = VideoItem.IsImagePath(next.Active) ? "\uEB9F" : "\uE714";
+            CurrentPlaceholder.Glyph = displayingImage ? "\uEB9F" : "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
@@ -103,9 +105,9 @@ public sealed partial class MainWindow : Window
             }
             UpdateLibraryItems(next);
             UpdateLibraryView();
-            if (thumbnailPath != next.Active)
+            if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
-                thumbnailPath = next.Active;
+                thumbnailPath = displayedWallpaper;
                 CurrentThumbnail.Source = null;
                 CurrentPlaceholder.Visibility = Visibility.Visible;
                 _ = UpdateCurrentThumbnailAsync();

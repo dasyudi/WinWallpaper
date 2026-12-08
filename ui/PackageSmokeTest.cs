@@ -147,6 +147,38 @@ public sealed partial class MainWindow
             await ChangeSearchAsync("");
             Expect(images.Count == 2 && videos.Count == 2 && ReferenceEquals(images[0], activeImage),
                 "clearing search restores all cards and reuses their data");
+            var original = searchState with { ManualPaused = true };
+            ApplyState(original);
+            var nextVideo = FindItem(options.Video)!;
+            var pending = original with { PendingVideo = options.Video, Status = "正在验证所选壁纸…" };
+            ApplyState(pending);
+            await LoadItemThumbnailAsync(nextVideo);
+            await LoadItemThumbnailAsync(activeImage);
+            Expect(CurrentTitle.Text == nextVideo.Name && thumbnailPath == nextVideo.Path &&
+                nextVideo.Thumbnail is not null && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PauseLabel.Text == "恢复" && state.Active == original.Active,
+                "a paused switch immediately shows the new video's title and preview");
+            ApplyState(original);
+            ApplyState(pending with { ManualPaused = false });
+            await LoadItemThumbnailAsync(nextVideo);
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail),
+                "coverage pause also shows the requested wallpaper");
+            ApplyState(original);
+            ApplyState(pending with { ResourcesReleased = true, ReleaseOnCover = true, ManualPaused = false,
+                Status = "已停止并释放资源 · 主屏被窗口覆盖" });
+            await LoadItemThumbnailAsync(nextVideo);
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PlaybackStatus.Text.StartsWith("等待应用", StringComparison.Ordinal),
+                "covering the desktop keeps the queued wallpaper visible with a waiting status");
+            ApplyState(pending with { Active = options.Video, PendingVideo = "", Status = "已手动暂停" });
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PlaybackStatus.Text == "已手动暂停", "a successful switch keeps the new preview and clears the waiting status");
+            ApplyState(original);
+            ApplyState(pending);
+            ApplyState(original with { Status = "已恢复原壁纸", Error = "无法加载所选壁纸", ErrorVideo = options.Video });
+            await LoadItemThumbnailAsync(activeImage);
+            Expect(CurrentTitle.Text == activeImage.Name && ReferenceEquals(CurrentThumbnail.Source, activeImage.Thumbnail),
+                "the preview goes back to the confirmed wallpaper when switching fails");
             ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true });
             Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled, "switching back to video restores pause");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
