@@ -25,7 +25,7 @@ public sealed partial class MainWindow : Window
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800;
-    public string VersionLabel => $"{CoreClient.ExpectedVersion} · 本地壁纸";
+    public string VersionLabel => CoreClient.ExpectedVersion;
 
     internal MainWindow(UiTestOptions? test = null)
     {

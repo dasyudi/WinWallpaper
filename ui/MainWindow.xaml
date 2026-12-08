@@ -120,10 +120,7 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.PaneFooter>
-                <StackPanel Padding="20,12,20,24" Spacing="5">
-                    <TextBlock Text="WinWallpaper" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                    <TextBlock Text="{x:Bind VersionLabel}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
+                <TextBlock Text="{x:Bind VersionLabel}" Margin="20,12,20,24" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </NavigationView.PaneFooter>
             <Grid Padding="32,16,32,24" RowSpacing="20">
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
@@ -221,7 +218,6 @@
                                 </ComboBox>
                             </Grid>
                         </Border>
-                        <TextBlock Text="选择释放资源后，返回桌面会重新加载视频并从头播放。" Style="{StaticResource SettingsDescription}" Margin="21,0,21,0" />
                         <Border Style="{StaticResource SettingsCard}">
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
