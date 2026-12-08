@@ -13,6 +13,7 @@ class MediaNotify;
 class Player {
 public:
     friend class SmokeTest;
+    friend int RunDesktopSwitchTest(const fs::path& first, const fs::path& second, const fs::path& directory);
     Player();
     ~Player();
     Player(const Player&) = delete;

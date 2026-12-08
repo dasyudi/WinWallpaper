@@ -7,6 +7,8 @@
 #include <shldisp.h>
 #include <commctrl.h>
 #include <functional>
+#include <thread>
+#include <dxgi1_4.h>
 
 namespace qj {
 namespace {
@@ -430,6 +432,207 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
     }
     return 1;
 }
+int RunDesktopSwitchTest(const fs::path& first, const fs::path& second, const fs::path& directory) {
+    fs::create_directories(directory);
+    std::ofstream report(directory / L"desktop-switch-test.txt", std::ios::trunc);
+    if (!report) return 1;
+    try {
+        struct Session {
+            bool com{}, media{}, desktopToggled{};
+            ~Session() {
+                if (desktopToggled) { try { ToggleDesktop(); } catch (...) {} }
+                if (media) MFShutdown();
+                if (com) CoUninitialize();
+            }
+        } session;
+        Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化桌面切换测试失败");
+        session.com = true;
+        Check(MFStartup(MF_VERSION), L"启动桌面切换测试媒体引擎失败");
+        session.media = true;
+        const auto foreground = GetForegroundWindow();
+        wchar_t foregroundClass[64]{};
+        GetClassNameW(foreground, foregroundClass, ARRAYSIZE(foregroundClass));
+        if (wcscmp(foregroundClass, L"Progman") != 0 && wcscmp(foregroundClass, L"WorkerW") != 0) {
+            ToggleDesktop();
+            session.desktopToggled = true;
+        }
+
+        const auto data = fs::absolute(directory / (L"desktop-switch-" + std::to_wstring(GetTickCount64())));
+        App app(Options{.testSession = true, .dataDirectory = data});
+        const auto red = fs::absolute(first), blue = fs::absolute(second);
+        app.settings_.videos = {red, blue};
+        app.settings_.pauseFullscreen = false;
+        app.RegisterClasses();
+        app.controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, L"Wallpaper.Controller.UITest", L"", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), &app);
+        CheckWin(app.controller_ != nullptr, L"创建桌面切换测试控制窗口失败");
+        MONITORINFO primary{sizeof(primary)};
+        CheckWin(GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary),
+            L"无法获取主屏范围");
+        const auto centerX = (primary.rcWork.left + primary.rcWork.right) / 2;
+        const auto centerY = (primary.rcWork.top + primary.rcWork.bottom) / 2;
+        const auto sample = [&] {
+            const HDC screen = GetDC(nullptr);
+            if (!screen) return 0;
+            const COLORREF color = GetPixel(screen, centerX, centerY);
+            ReleaseDC(nullptr, screen);
+            if (color == CLR_INVALID) return 0;
+            if (GetRValue(color) > 140 && GetGValue(color) < 100 && GetBValue(color) < 100) return 1;
+            if (GetBValue(color) > 140 && GetGValue(color) < 100 && GetRValue(color) < 100) return 2;
+            return 0;
+        };
+        const auto wait = [&](const std::function<bool()>& done, DWORD timeout) {
+            const auto deadline = GetTickCount64() + timeout;
+            do {
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                if (done()) return true;
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 8, QS_ALLINPUT);
+            } while (GetTickCount64() < deadline);
+            return false;
+        };
+        const auto committed = [&](const fs::path& path) {
+            return SameVideoPath(app.settings_.active, path) && app.pendingVideo_.empty() &&
+                app.player_->HasVideoFrame() && !app.HasRetainedWallpaper();
+        };
+        const auto require = [&](bool passed, const wchar_t* failure) {
+            if (!passed) throw Failure(failure + (app.LastError().empty() ? std::wstring{} : L" " + app.LastError()), E_FAIL);
+        };
+        require(app.Apply(red) && wait([&] { return committed(red) && sample() == 1 && app.player_->Time() > 0.2; }, 6000),
+            L"主屏没有显示红色测试壁纸");
+        require(app.player_->Width() == 3840 && app.player_->Height() == 2160, L"测试视频未按 4K 解码");
+
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIAdapter3> memory;
+        Check(app.player_->device_.As(&dxgi), L"获取显存测量设备失败");
+        Check(dxgi->GetAdapter(&adapter), L"获取显存测量适配器失败");
+        Check(adapter.As(&memory), L"适配器不支持显存测量");
+        dxgi.Reset();
+        const auto readUsage = [&](DXGI_QUERY_VIDEO_MEMORY_INFO& info) {
+            return memory->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+        };
+        const auto displaySwitch = [&](const fs::path& target, int oldColor, int newColor, bool paused) {
+            unsigned colorSamples{}, otherFrames{}, reversions{};
+            std::jthread screenSampler([&](std::stop_token stop) {
+                bool sawNewColor = false;
+                while (!stop.stop_requested()) {
+                    const auto color = sample();
+                    ++colorSamples;
+                    if (color == newColor) sawNewColor = true;
+                    else if (color != oldColor) ++otherFrames;
+                    else if (sawNewColor) ++reversions;
+                    Sleep(4);
+                }
+            });
+            const auto oldWindow = app.wallpaper_;
+            require(app.Apply(target) && oldWindow == app.retained_.window, L"加载期间未保留旧壁纸");
+            require(wait([&] { return committed(target) && sample() == newColor; }, 6000), L"主屏没有显示新壁纸");
+            screenSampler.request_stop();
+            screenSampler.join();
+            report << "desktop samples=" << colorSamples << " outside A/B=" << otherFrames << " reversions=" << reversions << '\n';
+            require(colorSamples > 0 && otherFrames == 0 && reversions == 0 && app.player_->IsPaused() == paused,
+                L"切换采样检测到闪屏或暂停状态错误");
+            require(SameVideoPath(Settings::Load(data).active, target), L"没有保存新壁纸选择");
+        };
+        DXGI_QUERY_VIDEO_MEMORY_INFO baseline{};
+        Check(readUsage(baseline), L"读取显存基线失败");
+        UINT64 peak = baseline.CurrentUsage;
+        unsigned samples{};
+        std::jthread sampler([&](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+                if (SUCCEEDED(readUsage(info))) {
+                    peak = std::max(peak, info.CurrentUsage);
+                    ++samples;
+                }
+                Sleep(4);
+            }
+        });
+        displaySwitch(blue, 1, 2, false);
+        sampler.request_stop();
+        sampler.join();
+        wait([] { return false; }, 800);
+        DXGI_QUERY_VIDEO_MEMORY_INFO settled{};
+        Check(readUsage(settled), L"读取切换后的显存失败");
+        report << "PASS normal playback switches from red to blue on the desktop\n"
+            << "adapter=" << Utf8(app.player_->AdapterName())
+            << " local bytes before=" << baseline.CurrentUsage << " peak=" << peak
+            << " after=" << settled.CurrentUsage << " budget=" << baseline.Budget << " samples=" << samples << '\n';
+        app.ReceiveCommand(L"pause");
+        displaySwitch(red, 2, 1, true);
+        const auto pausedTime = app.player_->Time();
+        wait([] { return false; }, 300);
+        require(std::abs(app.player_->Time() - pausedTime) < 0.05 && sample() == 1, L"暂停后未保持新壁纸首帧");
+        app.ReceiveCommand(L"resume");
+        report << "PASS manual pause switches from blue to red and holds the new frame\n";
+
+        struct Probe {
+            HANDLE process{};
+            HWND window{};
+            ~Probe() { Close(); }
+            void Close() {
+                if (window) PostMessageW(window, WM_CLOSE, 0, 0);
+                if (process) {
+                    if (WaitForSingleObject(process, 1500) == WAIT_TIMEOUT) {
+                        TerminateProcess(process, 1);
+                        WaitForSingleObject(process, 1500);
+                    }
+                    CloseHandle(process);
+                }
+                process = nullptr;
+                window = nullptr;
+            }
+        } probe;
+        const auto cover = [&] {
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            auto command = L"\"" + ExePath().wstring() + L"\" --maximized-probe";
+            CheckWin(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process),
+                L"启动桌面覆盖测试窗口失败");
+            probe.process = process.hProcess;
+            CloseHandle(process.hThread);
+            require(wait([&] {
+                auto window = FindWindowW(L"Wallpaper.Test.Maximized", nullptr);
+                DWORD owner{};
+                if (window) GetWindowThreadProcessId(window, &owner);
+                if (owner != process.dwProcessId) return false;
+                probe.window = window;
+                app.RefreshPolicy();
+                return app.policy_.windowCovered;
+            }, 3000), L"未检测到测试窗口覆盖主屏");
+        };
+        app.ReceiveCommand(L"coverage\n1");
+        cover();
+        require(app.Apply(blue) && wait([&] { return committed(blue) && app.player_->IsPaused(); }, 6000),
+            L"被覆盖时没有完成新壁纸的暂停切换");
+        probe.Close();
+        require(wait([&] { return sample() == 2; }, 1500), L"取消覆盖后，主屏未立即显示新壁纸");
+        app.RefreshPolicy();
+        require(!app.player_->IsPaused(), L"取消覆盖后未恢复播放");
+        report << "PASS coverage pause changes the frame before the window is removed and resumes the new wallpaper\n";
+
+        app.ReceiveCommand(L"coverage\n2");
+        cover();
+        require(app.autoUnloaded_ && app.Apply(red) && SameVideoPath(app.pendingVideo_, red) && !app.wallpaper_,
+            L"释放资源期间未记录待应用壁纸");
+        probe.Close();
+        app.RefreshPolicy();
+        require(wait([&] { return committed(red) && sample() == 1 && !app.player_->IsPaused(); }, 6000),
+            L"取消覆盖后未重新加载所选壁纸");
+        report << "PASS coverage resource release defers the switch until the desktop is uncovered\nRESULT PASS\n";
+        return report ? 0 : 1;
+    } catch (const Failure& error) {
+        report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n';
+    } catch (const std::exception& error) {
+        report << "FAIL " << error.what() << '\n';
+    }
+    report << "RESULT FAIL\n";
+    return 1;
+}
 int RunSettingsTest(const fs::path& directory) {
     fs::create_directories(directory);
     std::ofstream report(directory / L"wallpaper-settings-test.txt", std::ios::trunc);
@@ -515,6 +718,29 @@ int RunSettingsTest(const fs::path& directory) {
         loaded = Settings::Load(data);
         Expect(loaded.videos.size() == 1 && loaded.wallpaperOptions.size() == 1 && loaded.PreferencesFor(first).fit == FitMode::Fit,
             "removal cleans preferences and preserves remaining settings after index changes");
+        const auto newRoot = data / L"moved";
+        fs::create_directories(newRoot);
+        const auto missingImage = data / L"移动图片.png", missingVideo = data / L"移动视频.mp4";
+        const auto movedImage = newRoot / missingImage.filename(), movedVideo = newRoot / missingVideo.filename();
+        app.settings_.videos.insert(app.settings_.videos.end(), {missingImage, missingVideo});
+        app.SetWallpaperPreferences(missingImage, {true, FitMode::Fit});
+        app.SetWallpaperPreferences(missingVideo, {false, FitMode::Stretch});
+        { std::ofstream file(movedImage, std::ios::binary); }
+        const auto repair = L"relocate-batch\n" + missingImage.wstring() + L"\n" + movedImage.wstring() +
+            L"\n" + missingVideo.wstring() + L"\n" + movedVideo.wstring();
+        const auto previousLibrary = app.settings_.videos;
+        Expect(Rejected(repair) && Rejected(repair + L"\n" + missingImage.wstring()) &&
+            app.settings_.videos == previousLibrary && Settings::Load(data).videos == previousLibrary,
+            "batch relocation validates all pairs before changing either the live or persisted library");
+        { std::ofstream file(movedVideo, std::ios::binary); }
+        Expect(app.ReceiveCommand(repair), "the relocation command accepts valid image and video pairs");
+        loaded = Settings::Load(data);
+        Expect(loaded.videos == std::vector<fs::path>{first, movedImage, movedVideo} &&
+            loaded.PreferencesFor(movedImage).fit == FitMode::Fit && loaded.PreferencesFor(movedImage).mute &&
+            loaded.PreferencesFor(movedVideo).fit == FitMode::Stretch && !loaded.PreferencesFor(movedVideo).mute &&
+            SameVideoPath(loaded.active, first), "batch relocation preserves preferences, library order and unrelated selection");
+        app.ReceiveCommand(L"remove\n" + movedImage.wstring());
+        app.ReceiveCommand(L"remove\n" + movedVideo.wstring());
         const auto image = data / L"一张图片.BMP";
         const unsigned char bmp[] = {
             0x42, 0x4d, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,

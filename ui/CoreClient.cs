@@ -86,7 +86,8 @@ internal sealed class CoreClient
         {
             return await Task.Run(() =>
             {
-                if (string.IsNullOrEmpty(command) || arguments.Length > MaxVideos ||
+                var maxArguments = command == "relocate-batch" ? MaxVideos * 2 : MaxVideos;
+                if (string.IsNullOrEmpty(command) || arguments.Length > maxArguments ||
                     new[] { command }.Concat(arguments).Any(value => string.IsNullOrEmpty(value) ||
                         value.Length > 32767 || value.Any(char.IsControl)))
                     throw new ArgumentException("命令参数无效。");
@@ -95,7 +96,7 @@ internal sealed class CoreClient
                 _ = ReadLocked(window);
                 var message = string.Join('\n', new[] { command }.Concat(arguments));
                 var bytes = checked((message.Length + 1) * 2);
-                if (bytes > MaxCommandBytes) throw new ArgumentException("一次导入的内容过多。");
+                if (bytes > MaxCommandBytes) throw new ArgumentException("单次操作的内容过多。");
                 var data = Marshal.StringToHGlobalUni(message);
                 nuint accepted;
                 try

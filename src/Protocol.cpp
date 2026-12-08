@@ -22,6 +22,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"import", CommandKind::Import, 1, MaxVideos, -1},
         {L"apply", CommandKind::Apply, 1, 1, -1}, {L"remove", CommandKind::Remove, 1, 1, -1},
         {L"relocate", CommandKind::Relocate, 2, 2, -1},
+        {L"relocate-batch", CommandKind::RelocateBatch, 2, MaxVideos * 2, -1},
         {L"pause", CommandKind::Pause, 0, 0, -1}, {L"resume", CommandKind::Resume, 0, 0, -1},
         {L"stop", CommandKind::Stop, 0, 0, -1}, {L"mute", CommandKind::Mute, 1, 1, 1},
         {L"fullscreen", CommandKind::Fullscreen, 1, 1, 1}, {L"coverage", CommandKind::Coverage, 1, 1, 2},
@@ -41,7 +42,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
             throw Failure(L"管理界面参数数量或长度无效", E_INVALIDARG);
         result.arguments.emplace_back(argument);
     }
-    if (result.arguments.size() < found->minimum)
+    if (result.arguments.size() < found->minimum || (result.kind == CommandKind::RelocateBatch && result.arguments.size() % 2 != 0))
         throw Failure(L"管理界面参数不完整", E_INVALIDARG);
     if (found->range >= 0 && (result.arguments[found->rangeArgument].size() != 1 || result.arguments[found->rangeArgument][0] < L'0' ||
         result.arguments[found->rangeArgument][0] > L'0' + found->range))

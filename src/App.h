@@ -35,6 +35,7 @@ public:
     friend class SmokeTest;
     friend int RunSettingsTest(const fs::path& directory);
     friend int RunPausedSwitchTest(const fs::path& video, const fs::path& directory);
+    friend int RunDesktopSwitchTest(const fs::path& first, const fs::path& second, const fs::path& directory);
 private:
     enum class DesktopRecovery { None, Resume, SignIn };
     struct RetainedWallpaper {
@@ -50,6 +51,7 @@ private:
     void Command(UINT id);
     bool ReceiveCommand(const std::wstring& text);
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
+    bool RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& paths, bool batch);
     void SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences);
     void AddTray();
     void UpdateTray();

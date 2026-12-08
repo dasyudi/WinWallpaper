@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
             }
             UpdateLibraryItems(next);
             UpdateLibraryView();
+            RepairPathsButton.IsEnabled = !repairingPaths && next.Videos.Length > 0;
             if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
                 thumbnailPath = displayedWallpaper;
