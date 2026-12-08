@@ -44,11 +44,11 @@ public sealed partial class MainWindow
                     content.Children[1] is TextBlock { TextAlignment: TextAlignment.Center, HorizontalAlignment: HorizontalAlignment.Center }),
                 "navigation exposes two short labels and centers the icon above the text");
             Navigation.SelectedItem = destinations[1];
-            Expect(PlaybackPage.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Collapsed,
-                "settings navigation opens the settings page");
+            Expect(PlaybackPage.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Collapsed &&
+                WallpaperSearch.Visibility == Visibility.Collapsed, "settings navigation hides the library search");
             Navigation.SelectedItem = destinations[0];
-            Expect(LibraryPage.Visibility == Visibility.Visible && PlaybackPage.Visibility == Visibility.Collapsed,
-                "wallpaper navigation returns to the library page");
+            Expect(LibraryPage.Visibility == Visibility.Visible && PlaybackPage.Visibility == Visibility.Collapsed &&
+                WallpaperSearch.Visibility == Visibility.Visible, "wallpaper navigation shows the library search");
             var png = await StorageFile.GetFileFromPathAsync(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.png"));
             using (var stream = await png.OpenReadAsync())
             {
@@ -68,7 +68,11 @@ public sealed partial class MainWindow
             await item.LoadThumbnailAsync(timeout.Token);
             Expect(item.Thumbnail is not null, "Windows video properties and thumbnail extraction work");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true, StartupNeedsUpdate = true });
-            Expect(videos.Count == 1 && StartupUpdateButton.Visibility == Visibility.Visible, "library and startup repair state apply");
+            Expect(videos.Count == 1 && StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Visible,
+                "outdated startup stays on and offers an explicit update action");
+            ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true });
+            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
+                "current startup registration needs no update action");
             var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
             ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false }] });
             var firstMenu = CreateWallpaperMenu(videos[0]);
@@ -98,10 +102,87 @@ public sealed partial class MainWindow
                 PauseButton.Visibility == Visibility.Collapsed && StopButton.IsEnabled &&
                 CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not ToggleMenuFlyoutItem),
                 "static wallpapers have a separate library and can be unapplied without showing playback controls");
+            var searchVideo = Path.Combine(options.ReportDirectory, "folder-only-token", "WinWallpaper 岩石.mp4");
+            var searchState = state with { Videos = [options.Video, png.Path, searchVideo], VideoSettings = [new(), new() { Fit = 1 }, new()] };
+            ApplyState(searchState);
+            var activeImage = images[0];
+            VideosGrid.SelectedItem = videos[0];
+            async Task ChangeSearchAsync(string text)
+            {
+                var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnChanged(object sender, TextChangedEventArgs args) => changed.TrySetResult();
+                WallpaperSearch.TextChanged += OnChanged;
+                try
+                {
+                    WallpaperSearch.Text = text;
+                    await changed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                finally { WallpaperSearch.TextChanged -= OnChanged; }
+            }
+            await ChangeSearchAsync("  WINWALLPAPER  ");
+            Expect(images.Count == 1 && ReferenceEquals(images[0], activeImage) &&
+                videos.Count == 1 && videos[0].Path == searchVideo && VideoCount.Text == "1 个视频" &&
+                SelectedWallpaper is null && !ApplySelectedButton.IsEnabled,
+                "one case-insensitive partial filename search filters both sections and deselects hidden cards");
+            ImagesGrid.SelectedItem = activeImage;
+            await ChangeSearchAsync(".PNG");
+            Expect(ReferenceEquals(SelectedWallpaper, activeImage) && ApplySelectedButton.IsEnabled &&
+                videos.Count == 0 && EmptyState.Visibility == Visibility.Visible && EmptyState.Text == "没有匹配的视频",
+                "file extensions are searchable and a matching selection stays available");
+            await ChangeSearchAsync("folder-only-token");
+            Expect(images.Count == 0 && videos.Count == 0 && ImagesEmptyState.Text == "没有匹配的图片" &&
+                EmptyState.Text == "没有匹配的视频" && ReferenceEquals(FindItem(png.Path), activeImage) &&
+                state.Active == png.Path && StopButton.IsEnabled,
+                "directory names do not match and a hidden active wallpaper remains available");
+            await LoadItemThumbnailAsync(activeImage);
+            Expect(CurrentThumbnail.Source is not null, "the current wallpaper preview loads while its card is filtered out");
+            var newMatch = Path.Combine(options.ReportDirectory, "folder-only-token 海边.jpg");
+            ApplyState(searchState with
+            {
+                Videos = [options.Video, png.Path, searchVideo, newMatch],
+                VideoSettings = [.. searchState.VideoSettings, new()]
+            });
+            Expect(images.Count == 1 && images[0].Path == newMatch && videos.Count == 0,
+                "a library update reapplies the current search");
+            await ChangeSearchAsync("");
+            Expect(images.Count == 2 && videos.Count == 2 && ReferenceEquals(images[0], activeImage),
+                "clearing search restores all cards and reuses their data");
+            var original = searchState with { ManualPaused = true };
+            ApplyState(original);
+            var nextVideo = FindItem(options.Video)!;
+            var pending = original with { PendingVideo = options.Video, Status = "正在验证所选壁纸…" };
+            ApplyState(pending);
+            await LoadItemThumbnailAsync(nextVideo);
+            await LoadItemThumbnailAsync(activeImage);
+            Expect(CurrentTitle.Text == nextVideo.Name && thumbnailPath == nextVideo.Path &&
+                nextVideo.Thumbnail is not null && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PauseLabel.Text == "恢复" && state.Active == original.Active,
+                "a paused switch immediately shows the new video's title and preview");
+            ApplyState(original);
+            ApplyState(pending with { ManualPaused = false });
+            await LoadItemThumbnailAsync(nextVideo);
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail),
+                "coverage pause also shows the requested wallpaper");
+            ApplyState(original);
+            ApplyState(pending with { ResourcesReleased = true, ReleaseOnCover = true, ManualPaused = false,
+                Status = "已停止并释放资源 · 主屏被窗口覆盖" });
+            await LoadItemThumbnailAsync(nextVideo);
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PlaybackStatus.Text.StartsWith("等待应用", StringComparison.Ordinal),
+                "covering the desktop keeps the queued wallpaper visible with a waiting status");
+            ApplyState(pending with { Active = options.Video, PendingVideo = "", Status = "已手动暂停" });
+            Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
+                PlaybackStatus.Text == "已手动暂停", "a successful switch keeps the new preview and clears the waiting status");
+            ApplyState(original);
+            ApplyState(pending);
+            ApplyState(original with { Status = "已恢复原壁纸", Error = "无法加载所选壁纸", ErrorVideo = options.Video });
+            await LoadItemThumbnailAsync(activeImage);
+            Expect(CurrentTitle.Text == activeImage.Name && ReferenceEquals(CurrentThumbnail.Source, activeImage.Thumbnail),
+                "the preview goes back to the confirmed wallpaper when switching fails");
             ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true });
             Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled, "switching back to video restores pause");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
-            Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
+            Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");
             report.WriteLine("RESULT PASS");
             Environment.ExitCode = 0;

@@ -15,6 +15,7 @@
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
     <Compile Include="../../ui/ThumbnailLoading.cs" Link="ThumbnailLoading.cs" />
     <Compile Include="../../ui/CoreClient.cs" Link="CoreClient.cs" />
+    <Compile Include="../../ui/WallpaperRelocation.cs" Link="WallpaperRelocation.cs" />
   </ItemGroup>
 
 </Project>

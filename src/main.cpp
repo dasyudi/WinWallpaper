@@ -8,8 +8,8 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
     HANDLE mutex{};
     bool comStarted{}, mediaStarted{};
     int exitCode = 1;
+    Options options;
     try {
-        Options options;
         int count{};
         auto args = CommandLineToArgvW(GetCommandLineW(), &count);
         if (!args) throw Failure(L"读取命令行失败", E_OUTOFMEMORY);
@@ -21,6 +21,10 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             const auto& arg = arguments[i];
             if (arg == L"--fullscreen-probe") return RunFullscreenProbe();
             else if (arg == L"--startup-test" && i + 1 < arguments.size()) return RunStartupTest(fs::path(arguments[++i]));
+            else if (arg == L"--paused-switch-test" && i + 2 < arguments.size())
+                return RunPausedSwitchTest(fs::path(arguments[i + 1]), fs::path(arguments[i + 2]));
+            else if (arg == L"--desktop-switch-test" && i + 3 < arguments.size())
+                return RunDesktopSwitchTest(arguments[i + 1], arguments[i + 2], arguments[i + 3]);
             else if (arg == L"--settings-test" && i + 1 < arguments.size()) {
                 Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化后台测试失败");
                 comStarted = true;
@@ -60,6 +64,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             mutex = CreateMutexW(nullptr, FALSE, options.testSession ? L"Local\\DynamicWallpaper.UITest" : L"Local\\DynamicWallpaper.0.1");
             if (!mutex) throw Failure(L"创建单实例锁失败", HRESULT_FROM_WIN32(GetLastError()));
             if (GetLastError() == ERROR_ALREADY_EXISTS) {
+                if (options.tray && action == MsgShow) { CloseHandle(mutex); return 0; }
                 HWND existing = FindWindowW(options.testSession ? L"Wallpaper.Controller.UITest" : ControllerClass, nullptr);
                 if (!existing) throw Failure(L"程序正在启动，请稍后重试", HRESULT_FROM_WIN32(ERROR_BUSY));
                 DWORD pid{}; GetWindowThreadProcessId(existing, &pid); AllowSetForegroundWindow(pid);
@@ -75,9 +80,12 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
         { App app(std::move(options)); exitCode = app.Run(); }
     } catch (const Failure& error) {
         const auto message = error.message + L"\n" + Hex(error.code);
-        MessageBoxW(nullptr, message.c_str(), AppName, MB_OK | MB_ICONERROR);
+        if (options.tray) OutputDebugStringW(message.c_str());
+        else MessageBoxW(nullptr, message.c_str(), AppName, MB_OK | MB_ICONERROR);
     } catch (const std::exception&) {
-        MessageBoxW(nullptr, L"程序无法启动，请检查文件和设置目录。", AppName, MB_OK | MB_ICONERROR);
+        constexpr wchar_t message[] = L"程序无法启动，请检查文件和设置目录。";
+        if (options.tray) OutputDebugStringW(message);
+        else MessageBoxW(nullptr, message, AppName, MB_OK | MB_ICONERROR);
     }
     if (mediaStarted) MFShutdown();
     if (comStarted) CoUninitialize();

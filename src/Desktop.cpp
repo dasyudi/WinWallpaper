@@ -49,7 +49,7 @@ DesktopCoverage WindowCoverage(HWND window, DWORD ownProcess, const MONITORINFO&
 }
 DesktopTarget FindDesktop() {
     HWND progman = FindWindowW(L"Progman", nullptr);
-    if (!progman) throw Failure(L"找不到 Windows 桌面，请等待资源管理器启动后重试", HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+    if (!progman) throw Failure(L"找不到 Windows 桌面，请等待资源管理器启动后重试", DesktopNotReady);
     ShellWindows shell;
     EnumWindows(FindShellWindows, reinterpret_cast<LPARAM>(&shell));
     const auto raised = [&]() {
@@ -69,7 +69,7 @@ DesktopTarget FindDesktop() {
             EnumWindows(FindShellWindows, reinterpret_cast<LPARAM>(&shell));
         }
     }
-    if (!shell.icons) throw Failure(L"桌面图标层尚未准备好，请稍后重试", E_FAIL);
+    if (!shell.icons) throw Failure(L"桌面图标层尚未准备好，请稍后重试", DesktopNotReady);
     DesktopTarget target;
     target.icons = shell.icons;
     const auto style = static_cast<DWORD>(GetWindowLongPtrW(progman, GWL_EXSTYLE));
@@ -77,20 +77,21 @@ DesktopTarget FindDesktop() {
     target.modern = GetParent(shell.icons) == progman && (style & WS_EX_NOREDIRECTIONBITMAP) != 0;
     if (target.modern) target.parent = progman;
     else target.parent = shell.worker;
-    if (!target.parent) throw Failure(L"未找到可用的桌面背景层", E_FAIL);
+    if (!target.parent) throw Failure(L"未找到可用的桌面背景层", DesktopNotReady);
     MONITORINFO monitor{sizeof(monitor)};
     CheckWin(GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor), L"读取主显示器失败");
     target.bounds = monitor.rcMonitor;
     return target;
 }
-void AttachToDesktop(HWND window, const DesktopTarget& target) {
+void AttachToDesktop(HWND window, const DesktopTarget& target, HWND behind) {
     SetLastError(ERROR_SUCCESS);
     if (!SetParent(window, target.parent) && GetLastError() != ERROR_SUCCESS)
         throw Failure(L"嵌入桌面失败", HRESULT_FROM_WIN32(GetLastError()));
     SetWindowLongPtrW(window, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
     RECT bounds = target.bounds;
     MapWindowPoints(nullptr, target.parent, reinterpret_cast<POINT*>(&bounds), 2);
-    CheckWin(SetWindowPos(window, target.modern ? target.icons : HWND_BOTTOM, bounds.left, bounds.top,
+    const HWND above = behind && GetParent(behind) == target.parent ? behind : target.modern ? target.icons : HWND_BOTTOM;
+    CheckWin(SetWindowPos(window, above, bounds.left, bounds.top,
         bounds.right - bounds.left, bounds.bottom - bounds.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED), L"调整壁纸位置失败");
     RedrawWindow(target.icons, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);

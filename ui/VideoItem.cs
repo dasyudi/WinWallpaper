@@ -10,7 +10,8 @@ namespace Wallpaper.UI;
 public sealed class VideoItem : INotifyPropertyChanged
 {
     public string Path { get; }
-    public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
+    internal string FileName { get; }
+    public string Name => System.IO.Path.GetFileNameWithoutExtension(FileName);
     private static readonly string[] ImageExtensions =
         [".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif"];
     internal static IEnumerable<string> SupportedImageExtensions => ImageExtensions;
@@ -33,6 +34,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public VideoItem(string path)
     {
         Path = path;
+        FileName = System.IO.Path.GetFileName(path);
         IsImage = IsImagePath(path);
         details = System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
         thumbnailRequest = new(LoadThumbnailCoreAsync);

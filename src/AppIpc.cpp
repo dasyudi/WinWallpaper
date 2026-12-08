@@ -86,10 +86,15 @@ bool App::ReceiveCommand(const std::wstring& text) {
         next.ForgetPreferences(path);
         next.Save(dataDirectory_);
         settings_ = std::move(next);
+        if (removingActive) DiscardRetainedWallpaper();
         if (removingPending) {
-            Stop(false);
+            const bool restored = RestoreRetainedWallpaper();
             pendingVideo_.clear();
-            if (!settings_.active.empty()) Apply(settings_.active);
+            if (restored) RefreshPolicy();
+            else {
+                Stop(false);
+                if (!settings_.active.empty()) Apply(settings_.active);
+            }
         } else if (removingActive && pendingVideo_.empty()) {
             Stop(false);
             policy_.manual = settings_.manualPaused;
@@ -99,6 +104,14 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::Relocate:
         accepted = Relocate(argument(), command.arguments.at(1)); break;
+    case CommandKind::RelocateBatch: {
+        std::vector<std::pair<fs::path, fs::path>> paths;
+        paths.reserve(command.arguments.size() / 2);
+        for (size_t i = 0; i < command.arguments.size(); i += 2)
+            paths.emplace_back(command.arguments[i], command.arguments[i + 1]);
+        accepted = RelocateWallpapers(paths, true);
+        break;
+    }
     case CommandKind::Pause:
     case CommandKind::Resume:
         if (IsImage(PlaybackPath())) break;
@@ -146,42 +159,68 @@ bool App::ReceiveCommand(const std::wstring& text) {
 void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences) {
     auto next = settings_;
     next.SetPreferences(path, preferences);
-    const bool current = SameVideoPath(PlaybackPath(), path);
+    Player* target = nullptr;
+    if (SameVideoPath(PlaybackPath(), path)) target = player_.get();
+    else if (HasRetainedWallpaper() && SameVideoPath(settings_.active, path)) target = retained_.player.get();
+    const bool mutedWhileLoading = target == player_.get() && retained_.player && !pendingVideo_.empty();
     const auto previous = settings_.PreferencesFor(path);
     try {
-        if (current) { player_.SetFit(preferences.fit); player_.SetMuted(preferences.mute); }
+        if (target) { target->SetFit(preferences.fit); target->SetMuted(mutedWhileLoading || preferences.mute); }
         next.Save(dataDirectory_);
     } catch (...) {
-        if (current) { try { player_.SetFit(previous.fit); player_.SetMuted(previous.mute); } catch (...) {} }
+        if (target) { try { target->SetFit(previous.fit); target->SetMuted(mutedWhileLoading || previous.mute); } catch (...) {} }
         throw;
     }
     settings_ = std::move(next);
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
-    const auto original = NormalizeWallpaperPath(oldPath);
-    const auto replacement = NormalizeWallpaperPath(newPath);
-    if (IsImage(original) != IsImage(replacement))
-        throw Failure(L"请选择与原壁纸类型相同的文件。", E_INVALIDARG);
+    return RelocateWallpapers({{oldPath, newPath}}, false);
+}
+bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& paths, bool batch) {
     auto next = settings_;
-    const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
-        [&](const fs::path& video) { return SameVideoPath(video, original); });
-    if (entry == next.videos.end()) throw Failure(L"原壁纸已从壁纸库移除。", E_INVALIDARG);
-    if (IsFile(original)) throw Failure(L"原壁纸文件已可用，请直接应用。", E_INVALIDARG);
-    if (!IsFile(replacement)) {
-        ShowFailure(Failure(L"选定的文件不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)), false, original);
-        return false;
+    fs::path playbackReplacement, failedReplacement;
+    bool replacingActive = false;
+    for (const auto& [oldPath, newPath] : paths) {
+        const auto original = NormalizeWallpaperPath(oldPath);
+        const auto replacement = NormalizeWallpaperPath(newPath);
+        if (IsImage(original) != IsImage(replacement))
+            throw Failure(L"请选择与原壁纸类型相同的文件。", E_INVALIDARG);
+        if (batch && !SameVideoPath(original.filename(), replacement.filename()))
+            throw Failure(L"批量修复需要与原文件同名。", E_INVALIDARG);
+        const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
+            [&](const fs::path& video) { return SameVideoPath(video, original); });
+        if (entry == next.videos.end())
+            throw Failure(batch ? L"原壁纸已从壁纸库移除，请重新扫描。" : L"原壁纸已从壁纸库移除。", E_INVALIDARG);
+        if (IsFile(original))
+            throw Failure(batch ? L"原壁纸文件已可用，请重新扫描。" : L"原壁纸文件已可用，请直接应用。", E_INVALIDARG);
+        if (!IsFile(replacement)) {
+            const Failure error(L"选定的文件不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+            if (batch) throw error;
+            ShowFailure(error, false, original);
+            return false;
+        }
+        const bool alreadyInLibrary = std::any_of(next.videos.begin(), next.videos.end(),
+            [&](const fs::path& video) { return SameVideoPath(video, replacement); });
+        if (alreadyInLibrary && batch) throw Failure(L"目标文件已在壁纸库中，请重新扫描。", E_INVALIDARG);
+        const auto preferences = next.PreferencesFor(original);
+        if (alreadyInLibrary) next.videos.erase(entry);
+        else { *entry = replacement; next.SetPreferences(replacement, preferences); }
+        next.ForgetPreferences(original);
+        if (SameVideoPath(PlaybackPath(), original)) playbackReplacement = replacement;
+        if (SameVideoPath(failedVideo_, original)) failedReplacement = replacement;
+        if (SameVideoPath(next.active, original)) {
+            next.active.clear();
+            replacingActive = true;
+        }
     }
-    const bool retry = SameVideoPath(PlaybackPath(), original) ||
-        (pendingVideo_.empty() && failedVideoMissing_ && SameVideoPath(failedVideo_, original));
-    const auto preferences = next.PreferencesFor(original);
-    if (std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& video) { return SameVideoPath(video, replacement); }))
-        next.videos.erase(entry);
-    else { *entry = replacement; next.SetPreferences(replacement, preferences); }
-    next.ForgetPreferences(original);
-    if (SameVideoPath(next.active, original)) next.active.clear();
     next.Save(dataDirectory_);
     settings_ = std::move(next);
-    if (SameVideoPath(failedVideo_, original)) { failedVideo_.clear(); lastError_.clear(); }
-    return !retry || Apply(replacement);
+    if (replacingActive) DiscardRetainedWallpaper();
+    const bool retryFailed = pendingVideo_.empty() && failedVideoMissing_ && !failedReplacement.empty();
+    if (!failedReplacement.empty()) { failedVideo_.clear(); lastError_.clear(); failedVideoMissing_ = false; }
+    const auto& reapply = playbackReplacement.empty() && retryFailed ? failedReplacement : playbackReplacement;
+    if (reapply.empty()) return true;
+    const bool applied = Apply(reapply);
+    return applied || batch;
 }
 }

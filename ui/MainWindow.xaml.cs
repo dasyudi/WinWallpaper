@@ -13,6 +13,7 @@ namespace Wallpaper.UI;
 public sealed partial class MainWindow : Window
 {
     private readonly CoreClient core;
+    private readonly List<VideoItem> library = [];
     private readonly ObservableCollection<VideoItem> images = [];
     private readonly ObservableCollection<VideoItem> videos = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -25,7 +26,7 @@ public sealed partial class MainWindow : Window
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800;
-    public string VersionLabel => $"{CoreClient.ExpectedVersion} · 本地壁纸";
+    public string VersionLabel => CoreClient.ExpectedVersion;
 
     internal MainWindow(UiTestOptions? test = null)
     {
@@ -83,41 +84,31 @@ public sealed partial class MainWindow : Window
         updating = true;
         try
         {
-            CurrentTitle.Text = string.IsNullOrEmpty(next.Active) ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(next.Active);
-            PlaybackStatus.Text = next.Status;
-            bool displayingImage = VideoItem.IsImagePath(next.PendingVideo.Length == 0 ? next.Active : next.PendingVideo);
+            var hasPendingWallpaper = next.PendingVideo.Length != 0;
+            var displayedWallpaper = hasPendingWallpaper ? next.PendingVideo : next.Active;
+            CurrentTitle.Text = displayedWallpaper.Length == 0 ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(displayedWallpaper);
+            PlaybackStatus.Text = hasPendingWallpaper && next.ResourcesReleased ? $"等待应用 · {next.Status}" : next.Status;
+            bool displayingImage = VideoItem.IsImagePath(displayedWallpaper);
             PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
             PauseButton.IsEnabled = next.Running && !displayingImage;
             StopButton.IsEnabled = next.Running;
-            CurrentPlaceholder.Glyph = VideoItem.IsImagePath(next.Active) ? "\uEB9F" : "\uE714";
+            CurrentPlaceholder.Glyph = displayingImage ? "\uEB9F" : "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             StartupToggle.IsOn = next.Startup;
-            StartupDescription.Text = next.StartupNeedsUpdate
-                ? "现有启动项未指向当前版本，请更新，或关闭开机启动。"
-                : "登录 Windows 后，在托盘中恢复壁纸";
             StartupUpdateButton.Visibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
                 if (next.Error.Length > 0) ShowCoreError(next);
                 else if (showingCoreError) ErrorBar.IsOpen = false;
             }
-            var items = next.Videos.Select((path, index) => (Path: path, Preferences: next.VideoSettings.ElementAtOrDefault(index)));
-            UpdateLibrarySection(ImagesGrid, images, items.Where(item => VideoItem.IsImagePath(item.Path)), next.Active);
-            UpdateLibrarySection(VideosGrid, videos, items.Where(item => !VideoItem.IsImagePath(item.Path)), next.Active);
-            ImageCount.Text = $"{images.Count} 张图片";
-            VideoCount.Text = $"{videos.Count} 个视频";
-            ImagesGrid.Visibility = images.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            VideosGrid.Visibility = videos.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            ImagesEmptyState.Visibility = images.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyState.Visibility = videos.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ImagesRow.Height = images.Count == 0 ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-            VideosRow.Height = videos.Count == 0 ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-            UpdateApplyButton();
-            if (thumbnailPath != next.Active)
+            UpdateLibraryItems(next);
+            UpdateLibraryView();
+            RepairPathsButton.IsEnabled = !repairingPaths && next.Videos.Length > 0;
+            if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
-                thumbnailPath = next.Active;
+                thumbnailPath = displayedWallpaper;
                 CurrentThumbnail.Source = null;
                 CurrentPlaceholder.Visibility = Visibility.Visible;
                 _ = UpdateCurrentThumbnailAsync();
@@ -126,24 +117,65 @@ public sealed partial class MainWindow : Window
         finally { updating = false; }
     }
 
-    private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
-        IEnumerable<(string Path, WallpaperPreferences? Preferences)> entries, string active)
+    private void UpdateLibraryItems(CoreState next)
     {
-        var next = entries.ToArray();
-        if (!items.Select(item => item.Path).SequenceEqual(next.Select(entry => entry.Path), StringComparer.OrdinalIgnoreCase))
+        if (!library.Select(item => item.Path).SequenceEqual(next.Videos, StringComparer.OrdinalIgnoreCase))
+        {
+            var existing = library.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
+            library.Clear();
+            foreach (var path in next.Videos)
+                library.Add(existing.GetValueOrDefault(path) ?? new VideoItem(path));
+        }
+        for (var index = 0; index < library.Count; ++index)
+        {
+            library[index].SetPreferences(next.VideoSettings.ElementAtOrDefault(index) ?? new WallpaperPreferences());
+            library[index].SetActive(string.Equals(library[index].Path, next.Active, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private void UpdateLibraryView()
+    {
+        var query = WallpaperSearch.Text.Trim();
+        var matchingImages = new List<VideoItem>();
+        var matchingVideos = new List<VideoItem>();
+        foreach (var item in library)
+        {
+            if (item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                (item.IsImage ? matchingImages : matchingVideos).Add(item);
+        }
+        UpdateLibrarySection(ImagesGrid, images, matchingImages, ImagesEmptyState, ImagesRow,
+            query.Length == 0 ? "尚未导入图片" : "没有匹配的图片");
+        UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState, VideosRow,
+            query.Length == 0 ? "尚未导入视频" : "没有匹配的视频");
+        ImageCount.Text = $"{images.Count} 张图片";
+        VideoCount.Text = $"{videos.Count} 个视频";
+        UpdateApplyButton();
+    }
+
+    private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
+        List<VideoItem> matches, TextBlock emptyState, RowDefinition row, string emptyMessage)
+    {
+        if (!items.SequenceEqual(matches))
         {
             var selected = grid.SelectedItem as VideoItem;
-            var existing = items.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
             items.Clear();
-            foreach (var entry in next)
-                items.Add(existing.GetValueOrDefault(entry.Path) ?? new VideoItem(entry.Path));
-            if (selected is not null && items.Contains(selected)) grid.SelectedItem = selected;
+            foreach (var item in matches) items.Add(item);
+            if (selected is not null && matches.Contains(selected)) grid.SelectedItem = selected;
         }
-        for (var index = 0; index < items.Count; ++index)
-        {
-            items[index].SetPreferences(next[index].Preferences ?? new WallpaperPreferences());
-            items[index].SetActive(string.Equals(items[index].Path, active, StringComparison.OrdinalIgnoreCase));
-        }
+        var isEmpty = matches.Count == 0;
+        emptyState.Text = emptyMessage;
+        emptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        grid.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
+        row.Height = isEmpty ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+    }
+
+    private void WallpaperSearch_TextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (closing || ImagesGrid is null || VideosGrid is null) return;
+        var wasUpdating = updating;
+        updating = true;
+        try { UpdateLibraryView(); }
+        finally { updating = wasUpdating; }
     }
 
     private async Task LoadThumbnailsAsync()
@@ -182,8 +214,9 @@ public sealed partial class MainWindow : Window
         try
         {
             await thumbnailWork.RunAsync(token => item.LoadThumbnailAsync(token, force), thumbnailLifetime.Token,
-                () => !closing && (item.IsImage ? images : videos).Contains(item) && (container is null ||
-                    LibraryPage.Visibility == Visibility.Visible && ReferenceEquals(container.Content, item)));
+                () => !closing && (container is null ? library.Contains(item) :
+                    LibraryPage.Visibility == Visibility.Visible && (item.IsImage ? images : videos).Contains(item) &&
+                    ReferenceEquals(container.Content, item)));
             if (closing || !string.Equals(item.Path, thumbnailPath, StringComparison.OrdinalIgnoreCase)) return;
             CurrentThumbnail.Source = item.Thumbnail;
             CurrentPlaceholder.Visibility = item.Thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
@@ -374,7 +407,7 @@ public sealed partial class MainWindow : Window
         catch (Exception error) { ShowError(error.Message); }
     }
 
-    private VideoItem? FindItem(string path) => (VideoItem.IsImagePath(path) ? images : videos)
+    private VideoItem? FindItem(string path) => library
         .FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
 
     private VideoItem? SelectedWallpaper => (ImagesGrid.SelectedItem ?? VideosGrid.SelectedItem) as VideoItem;
@@ -425,6 +458,7 @@ public sealed partial class MainWindow : Window
         LibraryPage.Visibility = page == "library" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackPage.Visibility = page == "playback" ? Visibility.Visible : Visibility.Collapsed;
         PageHeading.Visibility = page == "playback" ? Visibility.Visible : Visibility.Collapsed;
+        WallpaperSearch.Visibility = LibraryPage.Visibility;
         LibraryActions.Visibility = page == "library" ? Visibility.Visible : Visibility.Collapsed;
         if (page == "library") _ = LoadThumbnailsAsync();
     }

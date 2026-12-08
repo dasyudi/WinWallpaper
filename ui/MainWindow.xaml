@@ -47,10 +47,6 @@
                 <Setter Property="MinHeight" Value="44" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
-            <Style x:Key="SettingsDescription" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-                <Setter Property="TextWrapping" Value="Wrap" />
-            </Style>
             <Style x:Key="SettingsSelector" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
                 <Setter Property="Width" Value="200" />
                 <Setter Property="HorizontalAlignment" Value="Right" />
@@ -120,10 +116,7 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.PaneFooter>
-                <StackPanel Padding="20,12,20,24" Spacing="5">
-                    <TextBlock Text="WinWallpaper" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                    <TextBlock Text="{x:Bind VersionLabel}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
+                <TextBlock Text="{x:Bind VersionLabel}" Margin="20,12,20,24" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </NavigationView.PaneFooter>
             <Grid Padding="32,16,32,24" RowSpacing="20">
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
@@ -135,14 +128,17 @@
                     </InfoBar>
                     <InfoBar x:Name="ImportBar" IsOpen="False" IsClosable="True" />
                 </StackPanel>
-                <Grid Grid.Row="1">
+                <Grid Grid.Row="1" ColumnSpacing="12">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBox x:Name="WallpaperSearch" VerticalAlignment="Center" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                        PlaceholderText="搜索文件名" AutomationProperties.Name="按文件名搜索壁纸" TextChanged="WallpaperSearch_TextChanged" />
                     <StackPanel x:Name="PageHeading" Spacing="6" Visibility="Collapsed">
                         <TextBlock Text="设置" Style="{ThemeResource TitleTextBlockStyle}" />
                         <TextBlock Text="管理窗口覆盖策略和开机启动。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                     <StackPanel x:Name="LibraryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button x:Name="ApplySelectedButton" Content="设为壁纸" IsEnabled="False" Click="ApplySelected_Click" />
+                        <Button x:Name="RepairPathsButton" Content="修复路径" IsEnabled="False" Click="RepairPaths_Click" />
                         <Button Style="{ThemeResource AccentButtonStyle}" Click="Import_Click">
                             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" Style="{StaticResource ButtonIcon}" /><TextBlock Text="导入壁纸" VerticalAlignment="Center" /></StackPanel>
                         </Button>
@@ -210,10 +206,7 @@
                         <Border Style="{StaticResource SettingsCard}">
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时，调整视频播放" Style="{StaticResource SettingsDescription}" />
-                                </StackPanel>
+                                <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                 <ComboBox x:Name="CoverageSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Coverage_SelectionChanged" AutomationProperties.Name="窗口覆盖时的操作">
                                     <ComboBoxItem Content="继续播放" />
                                     <ComboBoxItem Content="暂停" />
@@ -221,15 +214,11 @@
                                 </ComboBox>
                             </Grid>
                         </Border>
-                        <TextBlock Text="选择释放资源后，返回桌面会重新加载视频并从头播放。" Style="{StaticResource SettingsDescription}" Margin="21,0,21,0" />
                         <Border Style="{StaticResource SettingsCard}">
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="StartupDescription" Text="登录 Windows 后，在托盘中恢复壁纸" Style="{StaticResource SettingsDescription}" />
-                                </StackPanel>
+                                <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                 <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="Startup_Toggled" AutomationProperties.Name="开机启动" />
                                 <Button x:Name="StartupUpdateButton" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,12,0,0" HorizontalAlignment="Left" Content="更新为当前版本" Visibility="Collapsed" Click="StartupUpdate_Click" />
                             </Grid>

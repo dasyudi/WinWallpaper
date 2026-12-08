@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.2.0', [switch]$SkipBuild)
+﻿param([string]$Version = '0.1.0', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
@@ -7,7 +7,8 @@ foreach ($executable in @('WinWallpaper.exe', 'WinWallpaper.Core.exe')) {
     $actual = (Get-Item -LiteralPath (Join-Path $application $executable)).VersionInfo.ProductVersion.Split('+')[0]
     if ($actual -ne $Version) { throw "$executable 的版本为 $actual，与发布版本 $Version 不一致。" }
 }
-$output = Join-Path $PSScriptRoot "dist\WinWallpaper-$Version-win-x64"
+$packageName = "WinWallpaper-v$Version-windows-x64-portable"
+$output = Join-Path $PSScriptRoot "dist\$packageName"
 $manifest = Get-Content -LiteralPath (Join-Path $application 'WinWallpaper.deps.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $target = $manifest.targets.PSObject.Properties[$manifest.runtimeTarget.name].Value
 if (-not $target) { throw '无法读取应用运行依赖清单。' }
@@ -34,7 +35,7 @@ foreach ($name in $files) {
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $resolvedOutput = (Resolve-Path -LiteralPath $output).Path
 $distRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'dist')).Path
-if ($resolvedOutput -ne (Join-Path $distRoot "WinWallpaper-$Version-win-x64") -or
+if ($resolvedOutput -ne (Join-Path $distRoot $packageName) -or
     ((Get-Item -LiteralPath $output -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '发布目录路径检查失败。' }
 if (Get-ChildItem -LiteralPath $output -Directory -Force) { throw '发布目录包含非预期子目录，请使用空的发布目录。' }
 # Copy only declared runtime assets; discard leftovers from older packages.
