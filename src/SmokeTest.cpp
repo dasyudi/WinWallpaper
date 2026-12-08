@@ -297,6 +297,94 @@ int RunStartupTest(const fs::path& directory) {
     report.flush();
     return failed || !report ? 1 : 0;
 }
+int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
+    fs::create_directories(directory);
+    std::ofstream report(directory / L"paused-switch-test.txt", std::ios::trunc);
+    if (!report) return 1;
+    try {
+        struct MediaSession {
+            bool com{}, media{};
+            ~MediaSession() { if (media) MFShutdown(); if (com) CoUninitialize(); }
+        } session;
+        Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化暂停测试失败");
+        session.com = true;
+        Check(MFStartup(MF_VERSION), L"启动暂停测试媒体引擎失败");
+        session.media = true;
+        struct HiddenWindow {
+            HWND handle = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
+                WS_POPUP, 0, 0, 320, 180, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            ~HiddenWindow() { if (handle) DestroyWindow(handle); }
+        } window;
+        CheckWin(window.handle != nullptr, L"创建后台测试画面失败");
+        const auto data = fs::absolute(directory / (L"paused-switch-" + std::to_wstring(GetCurrentProcessId()) +
+            L"-" + std::to_wstring(GetTickCount64())));
+        App app(Options{.testSession = true, .dataDirectory = data});
+        const auto candidate = fs::absolute(video);
+        app.settings_.videos = {candidate};
+        app.settings_.pauseFullscreen = false;
+        bool firstFrameStepped{}, resumeDuringFrameStep{};
+        const auto selectPausedVideo = [&] {
+            firstFrameStepped = false;
+            app.settings_.manualPaused = app.policy_.manual = true;
+            app.currentReason_ = PauseReason::Manual;
+            app.pendingVideo_ = candidate;
+            app.player_.Open(window.handle, window.handle, app.generation_, candidate, true, FitMode::Fill);
+            app.player_.SetPaused(true);
+            app.playbackReadyBy_ = GetTickCount64() + 5000;
+        };
+        const auto waitFor = [&](const std::function<bool()>& done, ULONGLONG deadline) {
+            while (!done() && app.LastError().empty() && GetTickCount64() < deadline) {
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                    if (message.hwnd == window.handle && message.message == MsgMedia) {
+                        const auto event = static_cast<DWORD>(message.lParam);
+                        if (event == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) firstFrameStepped = true;
+                        app.OnController(window.handle, message.message, message.wParam, message.lParam);
+                        if (resumeDuringFrameStep && event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
+                            resumeDuringFrameStep = false;
+                            app.ReceiveCommand(L"resume");
+                        }
+                    } else {
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+            }
+            return done();
+        };
+        const auto committed = [&] { return SameVideoPath(app.settings_.active, candidate) && app.pendingVideo_.empty(); };
+        selectPausedVideo();
+        const bool switched = waitFor(committed, app.playbackReadyBy_);
+        const auto saved = Settings::Load(data);
+        if (!switched || !firstFrameStepped || !app.LastError().empty() || !app.player_.IsReady() ||
+            !app.player_.IsPaused() || !saved.manualPaused || !SameVideoPath(saved.active, candidate))
+            throw Failure(L"暂停时没有完成新壁纸的首帧显示和保存", E_FAIL);
+        report << "PASS selecting a video while paused steps to its first frame before saving the wallpaper\n";
+        const auto pausedAt = app.player_.Time();
+        waitFor([] { return false; }, GetTickCount64() + 500);
+        if (pausedAt <= 0 || !app.player_.IsPaused() || std::abs(app.player_.Time() - pausedAt) > 0.05 ||
+            IsWindowVisible(window.handle))
+            throw Failure(L"切换后的视频未保持静止，或测试窗口被显示", E_FAIL);
+        app.ReceiveCommand(L"resume");
+        if (!waitFor([&] { return !app.player_.IsPaused() && app.player_.Time() > pausedAt + 0.1; }, GetTickCount64() + 5000))
+            throw Failure(L"恢复时未播放新壁纸", E_FAIL);
+        report << "PASS the selected video holds its position and resumes without showing a window\n";
+        app.Stop();
+        selectPausedVideo();
+        resumeDuringFrameStep = true;
+        if (!waitFor([&] { return committed() && !app.player_.IsPaused() && app.player_.Time() > 0.1; },
+                app.playbackReadyBy_) || !firstFrameStepped || app.policy_.manual)
+            throw Failure(L"首帧加载期间恢复播放未生效", E_FAIL);
+        report << "PASS resuming during the first frame step starts the new video after the step completes\nRESULT PASS\n";
+        return 0;
+    } catch (const Failure& error) {
+        report << "FAIL " << Utf8(error.message) << ' ' << Utf8(Hex(error.code)) << "\nRESULT FAIL\n";
+    } catch (const std::exception& error) {
+        report << "FAIL " << error.what() << "\nRESULT FAIL\n";
+    }
+    return 1;
+}
 int RunSettingsTest(const fs::path& directory) {
     fs::create_directories(directory);
     std::ofstream report(directory / L"wallpaper-settings-test.txt", std::ios::trunc);

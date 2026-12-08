@@ -28,7 +28,7 @@ public:
     HRESULT STDMETHODCALLTYPE EventNotify(DWORD code, DWORD_PTR first, DWORD second) override {
         if (code == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) { SetEvent(reinterpret_cast<HANDLE>(first)); return S_OK; }
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || code == MF_MEDIA_ENGINE_EVENT_ERROR ||
-            code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_CANPLAY ||
+            code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED ||
             code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
             code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             if (HWND window = window_.load()) {
@@ -193,7 +193,25 @@ void Player::Ready() {
     Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
     Check(composition_->Commit(), L"提交视频画面失败");
     ready_ = true;
-    if (!paused_) Check(engine_->Play(), L"开始播放失败");
+    if (paused_) StepToFirstFrame();
+    else Check(engine_->Play(), L"开始播放失败");
+}
+void Player::StepToFirstFrame() {
+    Check(extended_->FrameStep(TRUE), L"显示暂停视频的首帧失败");
+    firstFrame_ = FirstFrame::Stepping;
+}
+bool Player::HandlePlaybackEvent(DWORD event) {
+    if (!ready_ || !engine_) return false;
+    if (firstFrame_ == FirstFrame::Stepping) {
+        if (event != MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) return false;
+        firstFrame_ = FirstFrame::Shown;
+        if (paused_) return true;
+        Check(engine_->Play(), L"恢复播放失败");
+        return false;
+    }
+    if (event != MF_MEDIA_ENGINE_EVENT_PLAYING) return false;
+    firstFrame_ = FirstFrame::Shown;
+    return true;
 }
 void Player::Resize() {
     if (IsImage()) {
@@ -224,7 +242,10 @@ void Player::Resize() {
 }
 void Player::SetPaused(bool paused) {
     if (paused_ == paused) return;
-    if (engine_ && ready_) Check(paused ? engine_->Pause() : engine_->Play(), L"切换播放状态失败");
+    if (engine_ && ready_ && firstFrame_ != FirstFrame::Stepping) {
+        Check(paused ? engine_->Pause() : engine_->Play(), L"切换播放状态失败");
+        if (paused && firstFrame_ == FirstFrame::Waiting) StepToFirstFrame();
+    }
     paused_ = paused;
 }
 void Player::SetMuted(bool muted) { if (engine_) Check(engine_->SetMuted(muted), L"设置静音失败"); }
@@ -243,5 +264,6 @@ void Player::Close() {
     manager_.Reset(); device_.Reset();
     std::vector<BYTE>().swap(imagePixels_);
     window_ = nullptr; ready_ = false; paused_ = false; width_ = height_ = 0;
+    firstFrame_ = FirstFrame::Waiting;
 }
 }

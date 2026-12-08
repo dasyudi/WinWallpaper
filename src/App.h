@@ -34,6 +34,7 @@ public:
     const std::wstring& LastError() const { return lastError_; }
     friend class SmokeTest;
     friend int RunSettingsTest(const fs::path& directory);
+    friend int RunPausedSwitchTest(const fs::path& video, const fs::path& directory);
 private:
     enum class DesktopRecovery { None, Resume, SignIn };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);

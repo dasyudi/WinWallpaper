@@ -21,6 +21,8 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             const auto& arg = arguments[i];
             if (arg == L"--fullscreen-probe") return RunFullscreenProbe();
             else if (arg == L"--startup-test" && i + 1 < arguments.size()) return RunStartupTest(fs::path(arguments[++i]));
+            else if (arg == L"--paused-switch-test" && i + 2 < arguments.size())
+                return RunPausedSwitchTest(fs::path(arguments[i + 1]), fs::path(arguments[i + 2]));
             else if (arg == L"--settings-test" && i + 1 < arguments.size()) {
                 Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化后台测试失败");
                 comStarted = true;

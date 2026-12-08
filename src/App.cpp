@@ -387,12 +387,11 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
                 RefreshPolicy(); UpdateUi();
             }
             catch (const Failure& readyError) { FailPlayback(readyError); }
-        } else if (code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_CANPLAY) {
-            if (!pendingVideo_.empty() && player_.IsReady() &&
-                (code == MF_MEDIA_ENGINE_EVENT_PLAYING || currentReason_ != PauseReason::None)) {
-                try { CommitWallpaper(); }
-                catch (const Failure& saveError) { FailPlayback(saveError); }
+        } else if (code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) {
+            try {
+                if (player_.HandlePlaybackEvent(code)) CommitWallpaper();
             }
+            catch (const Failure& readyError) { FailPlayback(readyError); }
             UpdateUi();
         } else if (code == MF_MEDIA_ENGINE_EVENT_ERROR || code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             FailPlayback(Failure(L"视频无法播放，请检查文件或尝试 H.264 编码的 MP4。", FAILED(error) ? error : E_FAIL));

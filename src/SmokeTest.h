@@ -35,6 +35,7 @@ private:
 int RunFullscreenProbe();
 int RunStartupTest(const fs::path& directory);
 int RunSettingsTest(const fs::path& directory);
+int RunPausedSwitchTest(const fs::path& video, const fs::path& directory);
 int RunMaximizedProbe();
 int CaptureWindowForTest(DWORD process, const fs::path& path);
 }

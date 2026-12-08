@@ -19,6 +19,8 @@ public:
     Player& operator=(const Player&) = delete;
     void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit);
     void Ready();
+    // Returns true once a pending wallpaper is ready to be saved.
+    bool HandlePlaybackEvent(DWORD event);
     void Resize();
     void PaintImage(HDC dc, RECT destination) const;
     void SetPaused(bool paused);
@@ -36,9 +38,12 @@ public:
     UINT Height() const { return height_; }
     std::wstring AdapterName() const { return adapterName_; }
 private:
+    enum class FirstFrame { Waiting, Stepping, Shown };
     void OpenImage(const fs::path& path);
+    void StepToFirstFrame();
     HWND window_{};
     bool ready_{}, paused_{};
+    FirstFrame firstFrame_{FirstFrame::Waiting};
     DWORD width_{}, height_{};
     FitMode fit_{};
     HANDLE surfaceHandle_{};
