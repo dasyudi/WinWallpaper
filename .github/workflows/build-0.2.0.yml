@@ -26,6 +26,14 @@ jobs:
           Invoke-WebRequest -UseBasicParsing 'https://aka.ms/windowsappsdk/2.7/latest/windowsappruntimeinstall-x64.exe' -OutFile $installer
           $process = Start-Process $installer -ArgumentList '--quiet' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Windows App Runtime installer returned $($process.ExitCode)." }
+      - name: Install FFmpeg for the test video fixture
+        shell: powershell
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation returned $LASTEXITCODE." }
+            Join-Path $env:ChocolateyInstall 'bin' | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          }
       - name: Verify the Windows build and the extracted portable package
         shell: powershell
         run: |
