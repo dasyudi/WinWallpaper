@@ -65,6 +65,27 @@
                 <!-- WinUI 2.7 keeps a 12-DIP caption spacer even with empty on/off text. -->
                 <Setter Property="Margin" Value="0,0,-12,0" />
             </Style>
+            <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+            <Style x:Key="WallpaperCardStyle" TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="Margin" Value="0,0,12,16" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            </Style>
+            <DataTemplate x:Key="WallpaperCard" x:DataType="local:VideoItem">
+                <Border Width="242" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" ContextRequested="Wallpaper_ContextRequested">
+                    <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8,8,0,0"><Grid><FontIcon Glyph="{x:Bind PlaceholderGlyph}" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" /></Grid></Border>
+                        <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"><TextBlock Text="正在使用" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" /></Border>
+                        <StackPanel Grid.Row="1" Padding="14" Spacing="4">
+                            <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}" />
+                            <TextBlock Text="{x:Bind Details, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Details, Mode=OneWay}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DataTemplate>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /></Grid.RowDefinitions>
         <Grid x:Name="TitleBar" Background="Transparent" Padding="20,0,0,0">
@@ -123,7 +144,7 @@
                     <StackPanel x:Name="LibraryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button x:Name="ApplySelectedButton" Content="设为壁纸" IsEnabled="False" Click="ApplySelected_Click" />
                         <Button Style="{ThemeResource AccentButtonStyle}" Click="Import_Click">
-                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" Style="{StaticResource ButtonIcon}" /><TextBlock Text="导入视频" VerticalAlignment="Center" /></StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" Style="{StaticResource ButtonIcon}" /><TextBlock Text="导入壁纸" VerticalAlignment="Center" /></StackPanel>
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -139,58 +160,48 @@
                             <StackPanel Grid.Column="1" Spacing="9" VerticalAlignment="Center">
                                 <TextBlock Text="当前桌面" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <TextBlock x:Name="CurrentTitle" Text="还没有设置壁纸" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                                <TextBlock x:Name="PlaybackStatus" Text="导入一个视频，开始装点桌面" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="PlaybackStatus" Text="导入图片或视频，设为桌面壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="PauseButton" Click="Pause_Click" IsEnabled="False"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon x:Name="PauseIcon" Glyph="&#xE769;" Style="{StaticResource ButtonIcon}" /><TextBlock x:Name="PauseLabel" Text="暂停" VerticalAlignment="Center" /></StackPanel></Button>
-                                    <Button x:Name="StopButton" Content="停止壁纸" Click="Stop_Click" IsEnabled="False" />
+                                    <Button x:Name="StopButton" Content="取消应用" Click="Stop_Click" IsEnabled="False" />
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
                     </Border>
                     <Grid Grid.Row="1" RowSpacing="12">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                        <Grid><TextBlock Text="视频库" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" /><TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></Grid>
-                        <Grid Grid.Row="1">
-                            <GridView x:Name="VideosGrid" SelectionMode="Single" SelectionChanged="Video_SelectionChanged" Padding="0,0,0,12"
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="ImagesRow" Height="Auto" />
+                            <RowDefinition x:Name="VideosRow" Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid RowSpacing="8">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid>
+                                <TextBlock Text="图片壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="ImageCount" Text="0 张图片" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                            <TextBlock x:Name="ImagesEmptyState" Grid.Row="1" Text="尚未导入图片" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <GridView x:Name="ImagesGrid" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
+                                SelectionChanged="Wallpaper_SelectionChanged" ItemTemplate="{StaticResource WallpaperCard}"
+                                ItemContainerStyle="{StaticResource WallpaperCardStyle}"
                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                Loaded="VideosGrid_Loaded" ContainerContentChanging="VideosGrid_ContainerContentChanging">
-                                <GridView.Resources>
-                                    <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
-                                </GridView.Resources>
-                                <GridView.ItemContainerStyle>
-                                    <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
-                                        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                                        <Setter Property="Margin" Value="0,0,12,16" />
-                                        <Setter Property="Padding" Value="0" />
-                                        <Setter Property="CornerRadius" Value="8" />
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
-                                    </Style>
-                                </GridView.ItemContainerStyle>
+                                Loaded="WallpaperGrid_Loaded" ContainerContentChanging="WallpaperGrid_ContainerContentChanging">
                                 <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate></GridView.ItemsPanel>
-                                <GridView.ItemTemplate>
-                                    <DataTemplate x:DataType="local:VideoItem">
-                                        <Border Width="242" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" ContextRequested="Wallpaper_ContextRequested">
-                                            <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8,8,0,0"><Grid><FontIcon Glyph="&#xE714;" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" /></Grid></Border>
-                                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"><TextBlock Text="正在使用" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" /></Border>
-                                                <StackPanel Grid.Row="1" Padding="14" Spacing="4">
-                                                    <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}" />
-                                                    <TextBlock Text="{x:Bind Details, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Details, Mode=OneWay}" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </GridView.ItemTemplate>
                             </GridView>
-                            <Border x:Name="EmptyState" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" MinHeight="230">
-                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="24">
-                                    <FontIcon Glyph="&#xE8B7;" FontSize="38" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                    <TextBlock Text="尚未导入视频" Style="{ThemeResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
-                                    <TextBlock Text="将本地视频拖入窗口，或点击右上角导入。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
-                                    <TextBlock Text="推荐 MP4 · 视频保留在原位置" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
-                                </StackPanel>
-                            </Border>
+                        </Grid>
+                        <Grid Grid.Row="1" RowSpacing="8">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid>
+                                <TextBlock Text="视频壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="VideoCount" Text="0 个视频" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                            <TextBlock x:Name="EmptyState" Grid.Row="1" Text="尚未导入视频" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <GridView x:Name="VideosGrid" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
+                                SelectionChanged="Wallpaper_SelectionChanged" ItemTemplate="{StaticResource WallpaperCard}"
+                                ItemContainerStyle="{StaticResource WallpaperCardStyle}"
+                                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                Loaded="WallpaperGrid_Loaded" ContainerContentChanging="WallpaperGrid_ContainerContentChanging">
+                                <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate></GridView.ItemsPanel>
+                            </GridView>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -201,7 +212,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
                                     <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时执行" Style="{StaticResource SettingsDescription}" />
+                                    <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时，调整视频播放" Style="{StaticResource SettingsDescription}" />
                                 </StackPanel>
                                 <ComboBox x:Name="CoverageSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Coverage_SelectionChanged" AutomationProperties.Name="窗口覆盖时的操作">
                                     <ComboBoxItem Content="继续播放" />

@@ -11,6 +11,13 @@ public sealed class VideoItem : INotifyPropertyChanged
 {
     public string Path { get; }
     public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
+    private static readonly string[] ImageExtensions =
+        [".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif"];
+    internal static IEnumerable<string> SupportedImageExtensions => ImageExtensions;
+    internal static bool IsImagePath(string path) =>
+        ImageExtensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    public bool IsImage { get; }
+    public string PlaceholderGlyph => IsImage ? "\uEB9F" : "\uE714";
     public int Fit { get; private set; }
     public bool Muted { get; private set; } = true;
     internal void SetPreferences(WallpaperPreferences preferences) { Fit = preferences.Fit; Muted = preferences.Muted; }
@@ -26,6 +33,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public VideoItem(string path)
     {
         Path = path;
+        IsImage = IsImagePath(path);
         details = System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
         thumbnailRequest = new(LoadThumbnailCoreAsync);
     }
@@ -44,7 +52,7 @@ public sealed class VideoItem : INotifyPropertyChanged
             var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
             var properties = await file.GetBasicPropertiesAsync().AsTask(cancellationToken);
             var details = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {properties.Size / 1048576.0:0.#} MB";
-            using var stream = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
+            using var stream = await file.GetThumbnailAsync(IsImage ? ThumbnailMode.PicturesView : ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
                 .AsTask(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (stream is null) { Details = details; return false; }

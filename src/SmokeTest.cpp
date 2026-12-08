@@ -382,6 +382,65 @@ int RunSettingsTest(const fs::path& directory) {
         loaded = Settings::Load(data);
         Expect(loaded.videos.size() == 1 && loaded.wallpaperOptions.size() == 1 && loaded.PreferencesFor(first).fit == FitMode::Fit,
             "removal cleans preferences and preserves remaining settings after index changes");
+        const auto image = data / L"一张图片.BMP";
+        const unsigned char bmp[] = {
+            0x42, 0x4d, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+            40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+            0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 255, 0, 0, 255, 0, 0
+        };
+        {
+            std::ofstream file(image, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(bmp), static_cast<std::streamsize>(sizeof(bmp)));
+            if (!file) throw Failure(L"无法写入测试图片", E_FAIL);
+        }
+        app.Import({image});
+        app.ReceiveCommand(L"video-fit\n" + image.wstring() + L"\n1");
+        app.ReceiveCommand(L"video-mute\n" + image.wstring() + L"\n0");
+        loaded = Settings::Load(data);
+        Expect(loaded.videos.size() == 2 && SameVideoPath(loaded.videos.back(), image) &&
+            loaded.PreferencesFor(image).fit == FitMode::Fit && loaded.PreferencesFor(image).mute,
+            "image import and per-wallpaper fit persist in a mixed library; image mute is ignored");
+        loaded.active = image;
+        loaded.Save(data);
+        Expect(SameVideoPath(Settings::Load(data).active, image), "the active static wallpaper survives a restart");
+        Player imagePlayer;
+        imagePlayer.Open(nullptr, nullptr, 0, image, true, FitMode::Fit);
+        Expect(imagePlayer.IsImage() && imagePlayer.IsReady() && imagePlayer.Width() == 2 && imagePlayer.Height() == 1,
+            "WIC decodes a static image without starting the video engine");
+        HDC dc = CreateCompatibleDC(nullptr);
+        CheckWin(dc != nullptr, L"创建后台图片验证设备失败");
+        BITMAPINFO bitmap{};
+        bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bitmap.bmiHeader.biWidth = 8;
+        bitmap.bmiHeader.biHeight = -8;
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
+        void* bits{};
+        HBITMAP surface = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!surface) {
+            const DWORD error = GetLastError();
+            DeleteDC(dc);
+            throw Failure(L"创建后台图片验证画布失败", HRESULT_FROM_WIN32(error));
+        }
+        const auto previous = SelectObject(dc, surface);
+        const RECT bounds{0, 0, 8, 8};
+        imagePlayer.PaintImage(dc, bounds);
+        Expect(GetPixel(dc, 0, 0) == RGB(0, 0, 0) && GetPixel(dc, 4, 4) == RGB(255, 0, 0),
+            "fit centers the static image with black bars");
+        imagePlayer.SetFit(FitMode::Fill);
+        imagePlayer.PaintImage(dc, bounds);
+        Expect(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 7, 7) == RGB(255, 0, 0),
+            "fill crops the static image to cover the output");
+        imagePlayer.SetFit(FitMode::Stretch);
+        imagePlayer.PaintImage(dc, bounds);
+        Expect(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 7, 7) == RGB(255, 0, 0),
+            "stretch covers the entire output");
+        SelectObject(dc, previous);
+        DeleteObject(surface);
+        DeleteDC(dc);
+        imagePlayer.Close();
+        Expect(!imagePlayer.IsImage() && !imagePlayer.IsReady(), "closing the static wallpaper releases the decoded image");
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;

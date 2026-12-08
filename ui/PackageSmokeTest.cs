@@ -84,6 +84,22 @@ public sealed partial class MainWindow
                 "editing an inactive wallpaper targets its own path");
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
                 CheckWallpaperMenuLayout(firstMenu, theme, Expect);
+            var imageItem = new VideoItem(png.Path);
+            await imageItem.LoadThumbnailAsync(timeout.Token);
+            Expect(imageItem.IsImage && imageItem.Thumbnail is not null, "PNG wallpaper uses image thumbnails");
+            var mixed = SelectImportPaths([png, file]);
+            Expect(mixed.Paths.Length == 2, "a single import can contain images and videos");
+            ApplyState(new CoreState
+            {
+                Videos = [options.Video, png.Path], VideoSettings = [new(), new() { Fit = 1 }],
+                Active = png.Path, Running = true
+            });
+            Expect(images.Count == 1 && videos.Count == 1 && images[0].Fit == 1 &&
+                PauseButton.Visibility == Visibility.Collapsed && StopButton.IsEnabled &&
+                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not ToggleMenuFlyoutItem),
+                "static wallpapers have a separate library and can be unapplied without showing playback controls");
+            ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true });
+            Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled, "switching back to video restores pause");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
             Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");

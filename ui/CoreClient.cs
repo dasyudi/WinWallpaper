@@ -149,15 +149,15 @@ internal sealed class CoreClient
             throw new IOException("播放器状态包含无效数据。");
         if (state.VideoSettings is null || state.VideoSettings.Length != state.Videos.Length ||
             state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2))
-            throw new IOException("壁纸设置与视频库不匹配，请重新打开 WinWallpaper。");
+            throw new IOException("壁纸设置与壁纸库不匹配，请重新打开 WinWallpaper。");
         var paths = state.Videos.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (paths.Length != state.Videos.Length) throw new IOException("视频库包含重复路径。");
+        if (paths.Length != state.Videos.Length) throw new IOException("壁纸库包含重复路径。");
         static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
-            throw new IOException("播放器状态包含无效的视频路径。");
+            throw new IOException("播放器状态包含无效的壁纸路径。");
         var active = Normalize(state.Active);
         var pending = Normalize(state.PendingVideo);
         if (new[] { active, pending }.Any(path => path.Length > 0 && !paths.Contains(path, StringComparer.OrdinalIgnoreCase)))
-            throw new IOException("播放器引用的视频不在视频库中。");
+            throw new IOException("当前壁纸不在壁纸库中。");
         return state with { Videos = paths, Active = active, PendingVideo = pending, ErrorVideo = Normalize(state.ErrorVideo) };
     }
 

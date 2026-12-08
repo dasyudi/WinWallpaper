@@ -7,7 +7,7 @@
     <AssemblyName>WinWallpaper</AssemblyName>
     <Product>WinWallpaper</Product>
     <Title>WinWallpaper</Title>
-    <Description>Windows 11 本地视频动态壁纸</Description>
+    <Description>Windows 11 本地图片和视频壁纸</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\WinWallpaper.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -20,7 +20,7 @@
     <SelfContained>false</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.10</Version>
+    <Version>0.2.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>

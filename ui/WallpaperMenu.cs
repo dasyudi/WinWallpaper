@@ -36,18 +36,21 @@ public sealed partial class MainWindow
             fit.Items.Add(choice);
         }
         menu.Items.Add(fit);
-        var muted = new ToggleMenuFlyoutItem
+        if (!video.IsImage)
         {
-            Text = "静音播放", IsChecked = video.Muted, Tag = video.Path,
-            Icon = MenuIcon("\uE767"), Template = itemTemplate
-        };
-        muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
-        menu.Items.Add(muted);
+            var muted = new ToggleMenuFlyoutItem
+            {
+                Text = "静音播放", IsChecked = video.Muted, Tag = video.Path,
+                Icon = MenuIcon("\uE767"), Template = itemTemplate
+            };
+            muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
+            menu.Items.Add(muted);
+        }
         menu.Items.Add(new MenuFlyoutSeparator());
         var refresh = new MenuFlyoutItem { Text = "刷新缩略图", Icon = MenuIcon("\uE72C"), Tag = video.Path, Template = itemTemplate };
         refresh.Click += RefreshThumbnail_Click;
         menu.Items.Add(refresh);
-        var remove = new MenuFlyoutItem { Text = "从视频库移除", Icon = MenuIcon("\uE74D"), Tag = video.Path, Template = itemTemplate };
+        var remove = new MenuFlyoutItem { Text = "从壁纸库移除", Icon = MenuIcon("\uE74D"), Tag = video.Path, Template = itemTemplate };
         remove.Click += RemoveItem_Click;
         menu.Items.Add(remove);
         return menu;

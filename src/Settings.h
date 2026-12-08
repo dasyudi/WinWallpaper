@@ -28,7 +28,7 @@ struct Settings {
     void Save(const fs::path& directory) const;
 };
 fs::path DefaultDataDirectory();
-fs::path NormalizeVideoPath(const fs::path& path);
+fs::path NormalizeWallpaperPath(const fs::path& path);
 bool SameVideoPath(const fs::path& left, const fs::path& right);
 enum class StartupState { Disabled, Current, NeedsUpdate };
 inline constexpr wchar_t StartupRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";

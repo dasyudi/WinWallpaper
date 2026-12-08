@@ -20,12 +20,14 @@ public:
     void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit);
     void Ready();
     void Resize();
+    void PaintImage(HDC dc, RECT destination) const;
     void SetPaused(bool paused);
     void SetMuted(bool muted);
     void SetFit(FitMode fit);
     void Close();
     bool IsReady() const { return ready_; }
-    bool IsPaused() const { return !engine_ || engine_->IsPaused(); }
+    bool IsImage() const { return !imagePixels_.empty(); }
+    bool IsPaused() const { return IsImage() ? paused_ : !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && engine_->GetMuted(); }
     double Time() const { return engine_ ? engine_->GetCurrentTime() : 0; }
     double Duration() const { return engine_ ? engine_->GetDuration() : 0; }
@@ -34,11 +36,13 @@ public:
     UINT Height() const { return height_; }
     std::wstring AdapterName() const { return adapterName_; }
 private:
+    void OpenImage(const fs::path& path);
     HWND window_{};
     bool ready_{}, paused_{};
     DWORD width_{}, height_{};
     FitMode fit_{};
     HANDLE surfaceHandle_{};
+    std::vector<BYTE> imagePixels_;
     std::wstring adapterName_;
     ComPtr<ID3D11Device> device_;
     ComPtr<IMFDXGIDeviceManager> manager_;

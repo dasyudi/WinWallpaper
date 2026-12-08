@@ -17,7 +17,7 @@ inline constexpr wchar_t AppName[] = L"WinWallpaper";
 inline constexpr wchar_t ControllerClass[] = L"Wallpaper.Controller";
 inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";
-inline constexpr wchar_t Version[] = L"0.1.10";
+inline constexpr wchar_t Version[] = L"0.2.0";
 inline constexpr UINT MsgMedia = WM_APP + 1;
 inline constexpr UINT MsgTray = WM_APP + 2;
 inline constexpr UINT MsgWallpaperLost = WM_APP + 3;
@@ -57,11 +57,22 @@ inline fs::path ExePath() {
     buffer.resize(length);
     return buffer;
 }
-inline bool IsVideo(const fs::path& path) {
+inline std::wstring FileExtension(const fs::path& path) {
     auto extension = path.extension().wstring();
     std::transform(extension.begin(), extension.end(), extension.begin(), towlower);
+    return extension;
+}
+inline bool IsVideo(const fs::path& path) {
+    const auto extension = FileExtension(path);
     return extension == L".mp4" || extension == L".m4v" || extension == L".mov" ||
         extension == L".mkv" || extension == L".wmv" || extension == L".avi" || extension == L".webm";
+}
+inline bool IsImage(const fs::path& path) {
+    const auto extension = FileExtension(path);
+    return extension == L".jpg" || extension == L".jpeg" || extension == L".jfif" ||
+        extension == L".png" || extension == L".bmp" || extension == L".gif" ||
+        extension == L".tif" || extension == L".tiff" || extension == L".ico" ||
+        extension == L".webp" || extension == L".heic" || extension == L".heif" || extension == L".avif";
 }
 inline bool IsFile(const fs::path& path) {
     std::error_code ec;

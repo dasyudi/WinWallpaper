@@ -70,13 +70,13 @@ bool App::ReceiveCommand(const std::wstring& text) {
         Import(paths); break;
     }
     case CommandKind::Apply: {
-        const auto path = NormalizeVideoPath(argument());
+        const auto path = NormalizeWallpaperPath(argument());
         const auto found = std::find_if(settings_.videos.begin(), settings_.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
-        if (found == settings_.videos.end()) throw Failure(L"请先导入该视频", E_INVALIDARG);
+        if (found == settings_.videos.end()) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
         accepted = Apply(*found); break;
     }
     case CommandKind::Remove: {
-        const auto path = NormalizeVideoPath(argument());
+        const auto path = NormalizeWallpaperPath(argument());
         auto next = settings_;
         const bool removingPending = SameVideoPath(pendingVideo_, path);
         const bool removingActive = SameVideoPath(next.active, path);
@@ -101,10 +101,12 @@ bool App::ReceiveCommand(const std::wstring& text) {
         accepted = Relocate(argument(), command.arguments.at(1)); break;
     case CommandKind::Pause:
     case CommandKind::Resume:
+        if (IsImage(PlaybackPath())) break;
         policy_.manual = command.kind == CommandKind::Pause;
         settings_.manualPaused = policy_.manual; RefreshPolicy(); Save(); break;
     case CommandKind::Stop: Stop(); break;
     case CommandKind::Mute: {
+        if (IsImage(PlaybackPath())) break;
         if (PlaybackPath().empty()) { settings_.mute = argument() == L"1"; Save(); break; }
         auto preferences = settings_.PreferencesFor(PlaybackPath());
         preferences.mute = argument() == L"1";
@@ -112,9 +114,12 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::VideoMute:
     case CommandKind::VideoFit: {
-        const auto path = NormalizeVideoPath(argument());
+        const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
-        if (command.kind == CommandKind::VideoMute) preferences.mute = command.arguments[1] == L"1";
+        if (command.kind == CommandKind::VideoMute) {
+            if (IsImage(path)) break;
+            preferences.mute = command.arguments[1] == L"1";
+        }
         else preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         SetWallpaperPreferences(path, preferences); break;
     }
@@ -153,13 +158,15 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     settings_ = std::move(next);
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
-    const auto original = NormalizeVideoPath(oldPath);
-    const auto replacement = NormalizeVideoPath(newPath);
+    const auto original = NormalizeWallpaperPath(oldPath);
+    const auto replacement = NormalizeWallpaperPath(newPath);
+    if (IsImage(original) != IsImage(replacement))
+        throw Failure(L"请选择与原壁纸类型相同的文件。", E_INVALIDARG);
     auto next = settings_;
     const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
         [&](const fs::path& video) { return SameVideoPath(video, original); });
-    if (entry == next.videos.end()) throw Failure(L"原视频已从视频库移除。", E_INVALIDARG);
-    if (IsFile(original)) throw Failure(L"原视频已可用，请直接应用。", E_INVALIDARG);
+    if (entry == next.videos.end()) throw Failure(L"原壁纸已从壁纸库移除。", E_INVALIDARG);
+    if (IsFile(original)) throw Failure(L"原壁纸文件已可用，请直接应用。", E_INVALIDARG);
     if (!IsFile(replacement)) {
         ShowFailure(Failure(L"选定的文件不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)), false, original);
         return false;

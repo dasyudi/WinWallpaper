@@ -14,11 +14,11 @@ std::wstring Read(const fs::path& file, const wchar_t* section, const wchar_t* k
     return buffer;
 }
 }
-fs::path NormalizeVideoPath(const fs::path& path) {
+fs::path NormalizeWallpaperPath(const fs::path& path) {
     const auto& text = path.native();
-    if (text.empty() || text.size() > MaxPathCharacters || !path.is_absolute() || !IsVideo(path) ||
+    if (text.empty() || text.size() > MaxPathCharacters || !path.is_absolute() || (!IsVideo(path) && !IsImage(path)) ||
         std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == L'"'; }))
-        throw Failure(L"视频路径无效，请重新导入本地视频", E_INVALIDARG);
+        throw Failure(L"壁纸路径无效，请重新导入本地图片或视频", E_INVALIDARG);
     return path.lexically_normal();
 }
 bool SameVideoPath(const fs::path& left, const fs::path& right) {
@@ -46,7 +46,7 @@ Settings Settings::Load(const fs::path& directory) {
     for (UINT i = 0; i < count; ++i) {
         const auto path = Read(file, L"Library", std::to_wstring(i).c_str());
         try {
-            const auto normalized = NormalizeVideoPath(path);
+            const auto normalized = NormalizeWallpaperPath(path);
             if (std::none_of(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); })) {
                 value.videos.push_back(normalized);
                 WallpaperPreferences preferences{value.mute, value.fit};
@@ -59,14 +59,14 @@ Settings Settings::Load(const fs::path& directory) {
             }
         } catch (const Failure&) { /* Ignore invalid entries without losing the remaining library. */ }
     }
-    try { value.active = NormalizeVideoPath(value.active); } catch (const Failure&) { value.active.clear(); }
+    try { value.active = NormalizeWallpaperPath(value.active); } catch (const Failure&) { value.active.clear(); }
     const auto active = std::find_if(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, value.active); });
     value.active = active != value.videos.end() ? *active : fs::path{};
     return value;
 }
 void Settings::Save(const fs::path& directory) const {
-    if (videos.size() > MaxVideos) throw Failure(L"视频列表最多保存 100 项", E_BOUNDS);
-    if (!active.empty()) NormalizeVideoPath(active);
+    if (videos.size() > MaxVideos) throw Failure(L"壁纸库最多保存 100 项", E_BOUNDS);
+    if (!active.empty()) NormalizeWallpaperPath(active);
     std::wostringstream output;
     output << L'\xFEFF' << L"[General]\r\nMute=" << (mute ? 1 : 0)
         << L"\r\nPauseFullscreen=" << (pauseFullscreen ? 1 : 0)
@@ -75,7 +75,7 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\nFit=" << static_cast<int>(fit) << L"\r\nActive=" << active.native()
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";
     for (size_t i = 0; i < videos.size(); ++i)
-        output << i << L'=' << NormalizeVideoPath(videos[i]).native() << L"\r\n";
+        output << i << L'=' << NormalizeWallpaperPath(videos[i]).native() << L"\r\n";
     for (size_t i = 0; i < videos.size(); ++i) {
         const auto preferences = PreferencesFor(videos[i]);
         output << L"[Wallpaper" << i << L"]\r\nMute=" << (preferences.mute ? 1 : 0)
@@ -91,9 +91,9 @@ WallpaperPreferences Settings::PreferencesFor(const fs::path& path) const {
     return entry == wallpaperOptions.end() ? WallpaperPreferences{mute, fit} : entry->preferences;
 }
 void Settings::SetPreferences(const fs::path& path, WallpaperPreferences preferences) {
-    const auto normalized = NormalizeVideoPath(path);
+    const auto normalized = NormalizeWallpaperPath(path);
     if (std::none_of(videos.begin(), videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
-        throw Failure(L"壁纸已从视频库移除", E_INVALIDARG);
+        throw Failure(L"壁纸已从壁纸库移除", E_INVALIDARG);
     if (preferences.fit < FitMode::Fill || preferences.fit > FitMode::Stretch)
         throw Failure(L"画面适配参数无效", E_INVALIDARG);
     const auto entry = std::find_if(wallpaperOptions.begin(), wallpaperOptions.end(),

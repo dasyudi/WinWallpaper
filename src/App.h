@@ -50,6 +50,7 @@ private:
     void Balloon(const std::wstring& message, bool error = false);
     void RecoverDesktop();
     void OpenWallpaper();
+    void CommitWallpaper();
     void FailPlayback(const Failure& error);
     const fs::path& PlaybackPath() const { return pendingVideo_.empty() ? settings_.active : pendingVideo_; }
     void HandleFailure(const Failure& error, bool command);

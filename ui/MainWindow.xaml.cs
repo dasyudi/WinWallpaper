@@ -13,6 +13,7 @@ namespace Wallpaper.UI;
 public sealed partial class MainWindow : Window
 {
     private readonly CoreClient core;
+    private readonly ObservableCollection<VideoItem> images = [];
     private readonly ObservableCollection<VideoItem> videos = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private CoreState state = new();
@@ -24,7 +25,7 @@ public sealed partial class MainWindow : Window
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800;
-    public string VersionLabel => $"{CoreClient.ExpectedVersion} · 本地视频壁纸";
+    public string VersionLabel => $"{CoreClient.ExpectedVersion} · 本地壁纸";
 
     internal MainWindow(UiTestOptions? test = null)
     {
@@ -42,6 +43,7 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsMaximizable = true;
         core = new CoreClient(test?.DataDirectory);
+        ImagesGrid.ItemsSource = images;
         VideosGrid.ItemsSource = videos;
         timer.Tick += async (_, _) => await RefreshAsync();
         if (test?.PackageOnly != true) Root.Loaded += async (_, _) =>
@@ -83,7 +85,11 @@ public sealed partial class MainWindow : Window
         {
             CurrentTitle.Text = string.IsNullOrEmpty(next.Active) ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(next.Active);
             PlaybackStatus.Text = next.Status;
-            PauseButton.IsEnabled = StopButton.IsEnabled = next.Running;
+            bool displayingImage = VideoItem.IsImagePath(next.PendingVideo.Length == 0 ? next.Active : next.PendingVideo);
+            PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
+            PauseButton.IsEnabled = next.Running && !displayingImage;
+            StopButton.IsEnabled = next.Running;
+            CurrentPlaceholder.Glyph = VideoItem.IsImagePath(next.Active) ? "\uEB9F" : "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
@@ -97,24 +103,18 @@ public sealed partial class MainWindow : Window
                 if (next.Error.Length > 0) ShowCoreError(next);
                 else if (showingCoreError) ErrorBar.IsOpen = false;
             }
-            if (!videos.Select(item => item.Path).SequenceEqual(next.Videos, StringComparer.OrdinalIgnoreCase))
-            {
-                var selected = VideosGrid.SelectedItem as VideoItem;
-                var existing = videos.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
-                videos.Clear();
-                foreach (var path in next.Videos)
-                {
-                    var item = existing.GetValueOrDefault(path) ?? new VideoItem(path);
-                    videos.Add(item);
-                }
-                if (selected is not null && videos.Contains(selected)) VideosGrid.SelectedItem = selected;
-            }
-            UpdateApplyButton();
-            for (var index = 0; index < videos.Count; ++index)
-                videos[index].SetPreferences(index < next.VideoSettings.Length ? next.VideoSettings[index] : new WallpaperPreferences());
-            foreach (var item in videos) item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
+            var items = next.Videos.Select((path, index) => (Path: path, Preferences: next.VideoSettings.ElementAtOrDefault(index)));
+            UpdateLibrarySection(ImagesGrid, images, items.Where(item => VideoItem.IsImagePath(item.Path)), next.Active);
+            UpdateLibrarySection(VideosGrid, videos, items.Where(item => !VideoItem.IsImagePath(item.Path)), next.Active);
+            ImageCount.Text = $"{images.Count} 张图片";
             VideoCount.Text = $"{videos.Count} 个视频";
+            ImagesGrid.Visibility = images.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            VideosGrid.Visibility = videos.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ImagesEmptyState.Visibility = images.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyState.Visibility = videos.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            ImagesRow.Height = images.Count == 0 ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+            VideosRow.Height = videos.Count == 0 ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+            UpdateApplyButton();
             if (thumbnailPath != next.Active)
             {
                 thumbnailPath = next.Active;
@@ -126,27 +126,54 @@ public sealed partial class MainWindow : Window
         finally { updating = false; }
     }
 
+    private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
+        IEnumerable<(string Path, WallpaperPreferences? Preferences)> entries, string active)
+    {
+        var next = entries.ToArray();
+        if (!items.Select(item => item.Path).SequenceEqual(next.Select(entry => entry.Path), StringComparer.OrdinalIgnoreCase))
+        {
+            var selected = grid.SelectedItem as VideoItem;
+            var existing = items.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
+            items.Clear();
+            foreach (var entry in next)
+                items.Add(existing.GetValueOrDefault(entry.Path) ?? new VideoItem(entry.Path));
+            if (selected is not null && items.Contains(selected)) grid.SelectedItem = selected;
+        }
+        for (var index = 0; index < items.Count; ++index)
+        {
+            items[index].SetPreferences(next[index].Preferences ?? new WallpaperPreferences());
+            items[index].SetActive(string.Equals(items[index].Path, active, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     private async Task LoadThumbnailsAsync()
     {
         await Task.Yield();
         if (closing || LibraryPage.Visibility != Visibility.Visible) return;
-        VideosGrid.UpdateLayout();
-        if (VideosGrid.ItemsPanelRoot is not ItemsWrapGrid panel || panel.FirstVisibleIndex < 0) return;
         var pending = new List<Task>();
-        for (var index = panel.FirstVisibleIndex; index <= panel.LastVisibleIndex && index < videos.Count; ++index)
-        {
-            if (VideosGrid.ContainerFromIndex(index) is SelectorItem container)
-                pending.Add(LoadItemThumbnailAsync(videos[index], container));
-        }
+        AddVisibleThumbnails(ImagesGrid, images, pending);
+        AddVisibleThumbnails(VideosGrid, videos, pending);
         await Task.WhenAll(pending);
     }
 
-    private void VideosGrid_Loaded(object sender, RoutedEventArgs args) => _ = LoadThumbnailsAsync();
+    private void AddVisibleThumbnails(GridView grid, ObservableCollection<VideoItem> items, List<Task> pending)
+    {
+        if (grid.Visibility != Visibility.Visible) return;
+        grid.UpdateLayout();
+        if (grid.ItemsPanelRoot is not ItemsWrapGrid panel || panel.FirstVisibleIndex < 0) return;
+        for (var index = panel.FirstVisibleIndex; index <= panel.LastVisibleIndex && index < items.Count; ++index)
+        {
+            if (grid.ContainerFromIndex(index) is SelectorItem container)
+                pending.Add(LoadItemThumbnailAsync(items[index], container));
+        }
+    }
 
-    private void VideosGrid_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    private void WallpaperGrid_Loaded(object sender, RoutedEventArgs args) => _ = LoadThumbnailsAsync();
+
+    private void WallpaperGrid_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (closing || args.InRecycleQueue || args.Item is not VideoItem item) return;
-        if (args.Phase == 0) args.RegisterUpdateCallback(1, VideosGrid_ContainerContentChanging);
+        if (args.Phase == 0) args.RegisterUpdateCallback(1, WallpaperGrid_ContainerContentChanging);
         else _ = LoadItemThumbnailAsync(item, args.ItemContainer);
     }
 
@@ -155,7 +182,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await thumbnailWork.RunAsync(token => item.LoadThumbnailAsync(token, force), thumbnailLifetime.Token,
-                () => !closing && videos.Contains(item) && (container is null ||
+                () => !closing && (item.IsImage ? images : videos).Contains(item) && (container is null ||
                     LibraryPage.Visibility == Visibility.Visible && ReferenceEquals(container.Content, item)));
             if (closing || !string.Equals(item.Path, thumbnailPath, StringComparison.OrdinalIgnoreCase)) return;
             CurrentThumbnail.Source = item.Thumbnail;
@@ -167,7 +194,7 @@ public sealed partial class MainWindow : Window
     private async Task UpdateCurrentThumbnailAsync()
     {
         var path = thumbnailPath;
-        var item = videos.FirstOrDefault(video => string.Equals(video.Path, path, StringComparison.OrdinalIgnoreCase));
+        var item = FindItem(path);
         if (item is null) return;
         await LoadItemThumbnailAsync(item);
     }
@@ -194,11 +221,14 @@ public sealed partial class MainWindow : Window
         ErrorBar.IsOpen = true;
     }
 
-    private FileOpenPicker CreateVideoPicker()
+    private FileOpenPicker CreateWallpaperPicker(string? replacing = null)
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        foreach (var type in VideoExtensions) picker.FileTypeFilter.Add(type);
+        if (replacing is null || VideoItem.IsImagePath(replacing))
+            foreach (var type in VideoItem.SupportedImageExtensions) picker.FileTypeFilter.Add(type);
+        if (replacing is null || !VideoItem.IsImagePath(replacing))
+            foreach (var type in VideoExtensions) picker.FileTypeFilter.Add(type);
         return picker;
     }
 
@@ -211,7 +241,7 @@ public sealed partial class MainWindow : Window
         {
             if (missing)
             {
-                var replacement = await CreateVideoPicker().PickSingleFileAsync();
+                var replacement = await CreateWallpaperPicker(video).PickSingleFileAsync();
                 if (!closing && replacement is not null)
                 {
                     if (string.IsNullOrEmpty(replacement.Path)) ShowError("选定的文件不可用，请重新选择。", video, missing);
@@ -224,11 +254,19 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     var file = await StorageFile.GetFileFromPathAsync(video);
-                    var properties = await file.Properties.GetVideoPropertiesAsync();
-                    if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
-                    if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
+                    if (VideoItem.IsImagePath(video))
+                    {
+                        var properties = await file.Properties.GetImagePropertiesAsync();
+                        if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
+                    }
+                    else
+                    {
+                        var properties = await file.Properties.GetVideoPropertiesAsync();
+                        if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
+                        if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
+                    }
                 }
-                catch (Exception) { /* Windows may be unable to read properties of an invalid video. */ }
+                catch (Exception) { /* The file may have unreadable metadata. */ }
                 if (closing) return;
                 await new ContentDialog
                 {
@@ -247,7 +285,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var files = await CreateVideoPicker().PickMultipleFilesAsync();
+            var files = await CreateWallpaperPicker().PickMultipleFilesAsync();
             if (!closing && files.Count > 0) await ImportAsync(SelectImportPaths(files));
         }
         catch (Exception error) { ShowError(error.Message); }
@@ -256,7 +294,7 @@ public sealed partial class MainWindow : Window
     {
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
-        args.DragUIOverride.Caption = "导入视频";
+        args.DragUIOverride.Caption = "导入壁纸";
         args.Handled = true;
     }
 
@@ -291,7 +329,8 @@ public sealed partial class MainWindow : Window
         foreach (var item in items)
         {
             if (item.IsOfType(StorageItemTypes.Folder)) ++folders;
-            else if (item is not StorageFile file || !VideoExtensions.Contains(file.FileType, StringComparer.OrdinalIgnoreCase)) ++unsupported;
+            else if (item is not StorageFile file ||
+                (!VideoItem.IsImagePath(file.Name) && !VideoExtensions.Contains(file.FileType, StringComparer.OrdinalIgnoreCase))) ++unsupported;
             else if (string.IsNullOrEmpty(file.Path) || !Path.IsPathFullyQualified(file.Path) || file.Path.Length > 32767 ||
                 file.Path.Any(char.IsControl)) ++unavailable;
             else if (paths.Count == CoreClient.MaxVideos) ++overLimit;
@@ -323,10 +362,10 @@ public sealed partial class MainWindow : Window
             AddReason("文件夹", selection.Folders);
             AddReason("格式不支持或路径无效", selection.Unsupported + report.Invalid);
             AddReason("文件不可用", selection.Unavailable + report.Unavailable);
-            AddReason("已在视频库中", report.Duplicate);
-            AddReason("视频库已满", report.Full);
-            AddReason("超过单批 100 个视频的上限", selection.OverLimit);
-            ImportBar.Title = skipped == 0 ? $"已导入 {report.Added} 个视频" : $"已导入 {report.Added} 个，跳过 {skipped} 个";
+            AddReason("已在壁纸库中", report.Duplicate);
+            AddReason("壁纸库已满", report.Full);
+            AddReason("超过单批 100 个文件的上限", selection.OverLimit);
+            ImportBar.Title = skipped == 0 ? $"已导入 {report.Added} 个文件" : $"已导入 {report.Added} 个，跳过 {skipped} 个";
             ImportBar.Message = string.Join("，", reasons);
             ImportBar.Severity = skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
             ImportBar.IsOpen = true;
@@ -335,19 +374,38 @@ public sealed partial class MainWindow : Window
         catch (Exception error) { ShowError(error.Message); }
     }
 
+    private VideoItem? FindItem(string path) => (VideoItem.IsImagePath(path) ? images : videos)
+        .FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
+
+    private VideoItem? SelectedWallpaper => (ImagesGrid.SelectedItem ?? VideosGrid.SelectedItem) as VideoItem;
+
     private void UpdateApplyButton()
     {
-        ApplySelectedButton.IsEnabled = VideosGrid.SelectedItem is VideoItem video &&
-            !string.Equals(video.Path, state.PendingVideo, StringComparison.OrdinalIgnoreCase);
+        ApplySelectedButton.IsEnabled = SelectedWallpaper is { } item &&
+            !string.Equals(item.Path, state.PendingVideo, StringComparison.OrdinalIgnoreCase);
     }
-    private void Video_SelectionChanged(object sender, SelectionChangedEventArgs args) => UpdateApplyButton();
-    private async void ApplySelected_Click(object sender, RoutedEventArgs args) { if (VideosGrid.SelectedItem is VideoItem item) await SendAsync("apply", item.Path); }
+
+    private void Wallpaper_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (updating || ImagesGrid is null || VideosGrid is null) return;
+        if (args.AddedItems.Count > 0)
+        {
+            var other = ReferenceEquals(sender, ImagesGrid) ? VideosGrid : ImagesGrid;
+            other.SelectedItem = null;
+        }
+        UpdateApplyButton();
+    }
+
+    private async void ApplySelected_Click(object sender, RoutedEventArgs args)
+    {
+        if (SelectedWallpaper is { } item) await SendAsync("apply", item.Path);
+    }
     private async void ApplyItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("apply", path); }
     private async void RemoveItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("remove", path); }
     private async void RefreshThumbnail_Click(object sender, RoutedEventArgs args)
     {
         if (sender is MenuFlyoutItem { Tag: string path } &&
-            videos.FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase)) is { } item)
+            FindItem(path) is { } item)
             await LoadItemThumbnailAsync(item, force: true);
     }
     private async void Pause_Click(object sender, RoutedEventArgs args) => await SendAsync(state.ManualPaused ? "resume" : "pause");
