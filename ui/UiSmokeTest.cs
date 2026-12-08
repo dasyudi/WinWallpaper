@@ -79,8 +79,7 @@ public sealed partial class MainWindow
                 InvalidState(snapshot with { Startup = false, StartupNeedsUpdate = true }) &&
                 InvalidState(snapshot with { Fit = 99 }), "malformed snapshots cannot enter the view model");
             ApplyState(snapshot with { Startup = true, StartupNeedsUpdate = true });
-            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Visible &&
-                StartupDescription.Text.Contains("未指向当前版本", StringComparison.Ordinal),
+            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Visible,
                 "outdated startup stays on and offers an explicit update action");
             ApplyState(snapshot with { Startup = true, StartupNeedsUpdate = false });
             Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,

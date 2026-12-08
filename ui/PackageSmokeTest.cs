@@ -68,7 +68,11 @@ public sealed partial class MainWindow
             await item.LoadThumbnailAsync(timeout.Token);
             Expect(item.Thumbnail is not null, "Windows video properties and thumbnail extraction work");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true, StartupNeedsUpdate = true });
-            Expect(videos.Count == 1 && StartupUpdateButton.Visibility == Visibility.Visible, "library and startup repair state apply");
+            Expect(videos.Count == 1 && StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Visible,
+                "outdated startup stays on and offers an explicit update action");
+            ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true });
+            Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
+                "current startup registration needs no update action");
             var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
             ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false }] });
             var firstMenu = CreateWallpaperMenu(videos[0]);
@@ -101,7 +105,7 @@ public sealed partial class MainWindow
             ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true });
             Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled, "switching back to video restores pause");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
-            Expect(videos.Count == 0 && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
+            Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");
             report.WriteLine("RESULT PASS");
             Environment.ExitCode = 0;

@@ -47,10 +47,6 @@
                 <Setter Property="MinHeight" Value="44" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
-            <Style x:Key="SettingsDescription" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-                <Setter Property="TextWrapping" Value="Wrap" />
-            </Style>
             <Style x:Key="SettingsSelector" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
                 <Setter Property="Width" Value="200" />
                 <Setter Property="HorizontalAlignment" Value="Right" />
@@ -207,10 +203,7 @@
                         <Border Style="{StaticResource SettingsCard}">
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock Text="主屏被全屏或铺满桌面的窗口覆盖时，调整视频播放" Style="{StaticResource SettingsDescription}" />
-                                </StackPanel>
+                                <TextBlock Text="窗口覆盖时" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                 <ComboBox x:Name="CoverageSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Coverage_SelectionChanged" AutomationProperties.Name="窗口覆盖时的操作">
                                     <ComboBoxItem Content="继续播放" />
                                     <ComboBoxItem Content="暂停" />
@@ -222,10 +215,7 @@
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="StartupDescription" Text="登录 Windows 后，在托盘中恢复壁纸" Style="{StaticResource SettingsDescription}" />
-                                </StackPanel>
+                                <TextBlock Text="开机启动" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                 <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="Startup_Toggled" AutomationProperties.Name="开机启动" />
                                 <Button x:Name="StartupUpdateButton" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,12,0,0" HorizontalAlignment="Left" Content="更新为当前版本" Visibility="Collapsed" Click="StartupUpdate_Click" />
                             </Grid>

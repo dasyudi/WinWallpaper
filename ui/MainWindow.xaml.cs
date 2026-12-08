@@ -94,9 +94,6 @@ public sealed partial class MainWindow : Window
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             StartupToggle.IsOn = next.Startup;
-            StartupDescription.Text = next.StartupNeedsUpdate
-                ? "现有启动项未指向当前版本，请更新，或关闭开机启动。"
-                : "登录 Windows 后，在托盘中恢复壁纸";
             StartupUpdateButton.Visibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
