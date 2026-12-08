@@ -29,7 +29,7 @@ public:
     HWND Controller() const { return controller_; }
     HWND Library() const;
     HWND Wallpaper() const { return wallpaper_; }
-    Player& VideoPlayer() { return player_; }
+    Player& VideoPlayer() { return *player_; }
     const Settings& Configuration() const { return settings_; }
     const std::wstring& LastError() const { return lastError_; }
     friend class SmokeTest;
@@ -37,6 +37,11 @@ public:
     friend int RunPausedSwitchTest(const fs::path& video, const fs::path& directory);
 private:
     enum class DesktopRecovery { None, Resume, SignIn };
+    struct RetainedWallpaper {
+        std::unique_ptr<Player> player;
+        HWND window{};
+        UINT generation{};
+    };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
@@ -54,7 +59,14 @@ private:
     void ScheduleDesktopRecovery(DesktopRecovery reason, ULONGLONG delay);
     void RecoverDesktop();
     void HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error);
+    bool ApplyWallpaper(const fs::path& path, const DesktopTarget* target);
     void OpenWallpaper();
+    void OpenWallpaperOn(const DesktopTarget& target);
+    void RetainCurrentWallpaper();
+    void CloseLoadedWallpaper();
+    void DiscardRetainedWallpaper();
+    bool RestoreRetainedWallpaper();
+    bool HasRetainedWallpaper() const;
     void CommitWallpaper();
     void FailPlayback(const Failure& error);
     const fs::path& PlaybackPath() const { return pendingVideo_.empty() ? settings_.active : pendingVideo_; }
@@ -65,11 +77,12 @@ private:
     Settings settings_;
     PolicyState policy_;
     PauseReason currentReason_{PauseReason::None};
-    Player player_;
+    std::unique_ptr<Player> player_ = std::make_unique<Player>();
+    RetainedWallpaper retained_;
     HWND controller_{}, wallpaper_{};
     HICON icon_{};
     HPOWERNOTIFY sessionPowerNotify_{};
-    UINT generation_{}, taskbarCreated_{};
+    UINT generation_{}, lastGeneration_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
     bool stopping_{}, exiting_{}, autoUnloaded_{};
     DesktopRecovery desktopRecovery_{DesktopRecovery::None};

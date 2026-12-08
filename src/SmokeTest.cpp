@@ -328,8 +328,8 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
             app.settings_.manualPaused = app.policy_.manual = true;
             app.currentReason_ = PauseReason::Manual;
             app.pendingVideo_ = candidate;
-            app.player_.Open(window.handle, window.handle, app.generation_, candidate, true, FitMode::Fill);
-            app.player_.SetPaused(true);
+            app.player_->Open(window.handle, window.handle, app.generation_, candidate, true, FitMode::Fill);
+            app.player_->SetPaused(true);
             app.playbackReadyBy_ = GetTickCount64() + 5000;
         };
         const auto waitFor = [&](const std::function<bool()>& done, ULONGLONG deadline) {
@@ -357,26 +357,71 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
         selectPausedVideo();
         const bool switched = waitFor(committed, app.playbackReadyBy_);
         const auto saved = Settings::Load(data);
-        if (!switched || !firstFrameStepped || !app.LastError().empty() || !app.player_.IsReady() ||
-            !app.player_.IsPaused() || !saved.manualPaused || !SameVideoPath(saved.active, candidate))
+        if (!switched || !firstFrameStepped || !app.LastError().empty() || !app.player_->IsReady() ||
+            !app.player_->IsPaused() || !saved.manualPaused || !SameVideoPath(saved.active, candidate))
             throw Failure(L"暂停时没有完成新壁纸的首帧显示和保存", E_FAIL);
         report << "PASS selecting a video while paused steps to its first frame before saving the wallpaper\n";
-        const auto pausedAt = app.player_.Time();
+        const auto pausedAt = app.player_->Time();
         waitFor([] { return false; }, GetTickCount64() + 500);
-        if (pausedAt <= 0 || !app.player_.IsPaused() || std::abs(app.player_.Time() - pausedAt) > 0.05 ||
+        if (pausedAt <= 0 || !app.player_->IsPaused() || std::abs(app.player_->Time() - pausedAt) > 0.05 ||
             IsWindowVisible(window.handle))
             throw Failure(L"切换后的视频未保持静止，或测试窗口被显示", E_FAIL);
         app.ReceiveCommand(L"resume");
-        if (!waitFor([&] { return !app.player_.IsPaused() && app.player_.Time() > pausedAt + 0.1; }, GetTickCount64() + 5000))
+        if (!waitFor([&] { return !app.player_->IsPaused() && app.player_->Time() > pausedAt + 0.1; }, GetTickCount64() + 5000))
             throw Failure(L"恢复时未播放新壁纸", E_FAIL);
         report << "PASS the selected video holds its position and resumes without showing a window\n";
         app.Stop();
         selectPausedVideo();
         resumeDuringFrameStep = true;
-        if (!waitFor([&] { return committed() && !app.player_.IsPaused() && app.player_.Time() > 0.1; },
+        if (!waitFor([&] { return committed() && !app.player_->IsPaused() && app.player_->Time() > 0.1; },
                 app.playbackReadyBy_) || !firstFrameStepped || app.policy_.manual)
             throw Failure(L"首帧加载期间恢复播放未生效", E_FAIL);
-        report << "PASS resuming during the first frame step starts the new video after the step completes\nRESULT PASS\n";
+        report << "PASS resuming during the first frame step starts the new video after the step completes\n";
+
+        app.Stop();
+        app.RegisterClasses();
+        app.controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, L"Wallpaper.Controller.UITest", L"", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), &app);
+        CheckWin(app.controller_ != nullptr, L"创建后台切换测试控制窗口失败");
+        const DesktopTarget desktop{window.handle, window.handle, RECT{0, 0, 320, 180}, false};
+        const auto first = data / L"first.mp4";
+        const auto invalid = data / L"invalid.mp4";
+        fs::copy_file(candidate, first);
+        std::ofstream(invalid) << "Invalid video";
+        app.settings_.videos = {first, candidate, invalid};
+        app.settings_.SetPreferences(candidate, {false, FitMode::Fit});
+        if (!app.ApplyWallpaper(first, &desktop) ||
+            !waitFor([&] { return SameVideoPath(app.settings_.active, first); }, GetTickCount64() + 5000))
+            throw Failure(L"切换测试未能开始播放原壁纸", E_FAIL);
+        const auto oldWindow = app.wallpaper_;
+        const auto oldGeneration = app.generation_;
+        app.ApplyWallpaper(invalid, &desktop);
+        waitFor([&] { return !app.LastError().empty(); }, GetTickCount64() + 5000);
+        if (app.LastError().empty() || app.wallpaper_ != oldWindow || app.generation_ != oldGeneration ||
+            !app.pendingVideo_.empty() || !SameVideoPath(Settings::Load(data).active, first))
+            throw Failure(L"加载损坏壁纸时没有保留原窗口和原选择", E_FAIL);
+        report << "PASS a damaged video leaves the original wallpaper window and saved selection intact\n";
+
+        const auto startSwitch = [&] {
+            if (!app.ApplyWallpaper(candidate, &desktop) || !IsWindow(oldWindow) || app.retained_.window != oldWindow ||
+                app.wallpaper_ == oldWindow || GetWindow(oldWindow, GW_HWNDNEXT) != app.wallpaper_ ||
+                !app.player_->IsMuted() || !SameVideoPath(Settings::Load(data).active, first))
+                throw Failure(L"新画面准备期间没有把原画面保留在它前面", E_FAIL);
+        };
+        startSwitch();
+        const auto canceledWindow = app.wallpaper_;
+        if (!app.ApplyWallpaper(first, &desktop) || IsWindow(canceledWindow) || app.wallpaper_ != oldWindow ||
+            app.HasRetainedWallpaper() || !app.pendingVideo_.empty())
+            throw Failure(L"取消切换时没有恢复原画面和释放候选窗口", E_FAIL);
+        report << "PASS switching back to the original cancels the candidate without recreating the original\n";
+
+        app.ReceiveCommand(L"pause");
+        startSwitch();
+        if (!waitFor(committed, GetTickCount64() + 5000) || IsWindow(oldWindow) || app.HasRetainedWallpaper() ||
+            !app.player_->HasVideoFrame() || app.player_->IsMuted() || !app.player_->IsPaused() ||
+            IsWindowVisible(window.handle))
+            throw Failure(L"新壁纸出帧后未正确替换原画面及恢复声音设置", E_FAIL);
+        report << "PASS a paused switch keeps the original in front until the new frame is ready and preserves pause\nRESULT PASS\n";
         return 0;
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message) << ' ' << Utf8(Hex(error.code)) << "\nRESULT FAIL\n";
@@ -610,7 +655,7 @@ void SmokeTest::Tick() {
     if (stage_ == 99) return;
     const ULONGLONG now = GetTickCount64(), elapsed = now - stageTime_;
     if (now - started_ > 150000) { Expect(false, "integration test completed before timeout"); Finish(); return; }
-    auto& player = app_.player_;
+    auto& player = *app_.player_;
     const auto resourcesReleased = [&]() {
         return !app_.wallpaper_ && !player.IsReady() && !player.engine_ && !player.extended_ &&
             !player.notify_ && !player.device_ && !player.manager_ && !player.composition_ &&

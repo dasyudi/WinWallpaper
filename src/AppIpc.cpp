@@ -86,10 +86,15 @@ bool App::ReceiveCommand(const std::wstring& text) {
         next.ForgetPreferences(path);
         next.Save(dataDirectory_);
         settings_ = std::move(next);
+        if (removingActive) DiscardRetainedWallpaper();
         if (removingPending) {
-            Stop(false);
+            const bool restored = RestoreRetainedWallpaper();
             pendingVideo_.clear();
-            if (!settings_.active.empty()) Apply(settings_.active);
+            if (restored) RefreshPolicy();
+            else {
+                Stop(false);
+                if (!settings_.active.empty()) Apply(settings_.active);
+            }
         } else if (removingActive && pendingVideo_.empty()) {
             Stop(false);
             policy_.manual = settings_.manualPaused;
@@ -146,13 +151,16 @@ bool App::ReceiveCommand(const std::wstring& text) {
 void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences) {
     auto next = settings_;
     next.SetPreferences(path, preferences);
-    const bool current = SameVideoPath(PlaybackPath(), path);
+    Player* target = nullptr;
+    if (SameVideoPath(PlaybackPath(), path)) target = player_.get();
+    else if (HasRetainedWallpaper() && SameVideoPath(settings_.active, path)) target = retained_.player.get();
+    const bool mutedWhileLoading = target == player_.get() && retained_.player && !pendingVideo_.empty();
     const auto previous = settings_.PreferencesFor(path);
     try {
-        if (current) { player_.SetFit(preferences.fit); player_.SetMuted(preferences.mute); }
+        if (target) { target->SetFit(preferences.fit); target->SetMuted(mutedWhileLoading || preferences.mute); }
         next.Save(dataDirectory_);
     } catch (...) {
-        if (current) { try { player_.SetFit(previous.fit); player_.SetMuted(previous.mute); } catch (...) {} }
+        if (target) { try { target->SetFit(previous.fit); target->SetMuted(mutedWhileLoading || previous.mute); } catch (...) {} }
         throw;
     }
     settings_ = std::move(next);
@@ -178,9 +186,11 @@ bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
         next.videos.erase(entry);
     else { *entry = replacement; next.SetPreferences(replacement, preferences); }
     next.ForgetPreferences(original);
-    if (SameVideoPath(next.active, original)) next.active.clear();
+    const bool replacingActive = SameVideoPath(next.active, original);
+    if (replacingActive) next.active.clear();
     next.Save(dataDirectory_);
     settings_ = std::move(next);
+    if (replacingActive) DiscardRetainedWallpaper();
     if (SameVideoPath(failedVideo_, original)) { failedVideo_.clear(); lastError_.clear(); }
     return !retry || Apply(replacement);
 }

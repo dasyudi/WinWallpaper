@@ -29,6 +29,7 @@ public:
         if (code == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) { SetEvent(reinterpret_cast<HANDLE>(first)); return S_OK; }
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || code == MF_MEDIA_ENGINE_EVENT_ERROR ||
             code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED ||
+            code == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY ||
             code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
             code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             if (HWND window = window_.load()) {
@@ -201,16 +202,24 @@ void Player::StepToFirstFrame() {
     firstFrame_ = FirstFrame::Stepping;
 }
 bool Player::HandlePlaybackEvent(DWORD event) {
+    if (event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) {
+        videoFrameReady_ = true;
+        return playbackValidated_;
+    }
     if (!ready_ || !engine_) return false;
     if (firstFrame_ == FirstFrame::Stepping) {
         if (event != MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) return false;
         firstFrame_ = FirstFrame::Shown;
-        if (paused_) return true;
+        if (paused_) {
+            playbackValidated_ = true;
+            return true;
+        }
         Check(engine_->Play(), L"恢复播放失败");
         return false;
     }
     if (event != MF_MEDIA_ENGINE_EVENT_PLAYING) return false;
     firstFrame_ = FirstFrame::Shown;
+    playbackValidated_ = true;
     return true;
 }
 void Player::Resize() {
@@ -264,6 +273,7 @@ void Player::Close() {
     manager_.Reset(); device_.Reset();
     std::vector<BYTE>().swap(imagePixels_);
     window_ = nullptr; ready_ = false; paused_ = false; width_ = height_ = 0;
+    videoFrameReady_ = playbackValidated_ = false;
     firstFrame_ = FirstFrame::Waiting;
 }
 }

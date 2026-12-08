@@ -83,14 +83,15 @@ DesktopTarget FindDesktop() {
     target.bounds = monitor.rcMonitor;
     return target;
 }
-void AttachToDesktop(HWND window, const DesktopTarget& target) {
+void AttachToDesktop(HWND window, const DesktopTarget& target, HWND behind) {
     SetLastError(ERROR_SUCCESS);
     if (!SetParent(window, target.parent) && GetLastError() != ERROR_SUCCESS)
         throw Failure(L"嵌入桌面失败", HRESULT_FROM_WIN32(GetLastError()));
     SetWindowLongPtrW(window, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
     RECT bounds = target.bounds;
     MapWindowPoints(nullptr, target.parent, reinterpret_cast<POINT*>(&bounds), 2);
-    CheckWin(SetWindowPos(window, target.modern ? target.icons : HWND_BOTTOM, bounds.left, bounds.top,
+    const HWND above = behind && GetParent(behind) == target.parent ? behind : target.modern ? target.icons : HWND_BOTTOM;
+    CheckWin(SetWindowPos(window, above, bounds.left, bounds.top,
         bounds.right - bounds.left, bounds.bottom - bounds.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED), L"调整壁纸位置失败");
     RedrawWindow(target.icons, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);

@@ -4,7 +4,7 @@
 
 隐藏窗口检查验证了手动暂停、覆盖暂停和覆盖释放资源时的待应用壁纸名称与预览，以及切换确认或失败后的卡片状态。
 
-在支持 Direct3D 11 的电脑上，可用 `WinWallpaper.Core.exe --paused-switch-test <本地 MP4> <报告目录>` 验证暂停切换。检查使用隐藏窗口和独立设置目录，验证新视频的首帧、暂停状态，以及首帧加载期间发出恢复命令的行为。报告为 `paused-switch-test.txt`。
+在支持 Direct3D 11 的电脑上，可用 `WinWallpaper.Core.exe --paused-switch-test <本地 MP4> <报告目录>` 验证壁纸切换。检查使用隐藏窗口和独立设置目录，覆盖暂停首帧、首帧加载期间恢复，以及加载失败、取消和成功切换时原窗口的保留与释放。报告为 `paused-switch-test.txt`。
 
 ## 0.1.10 左侧导航
 

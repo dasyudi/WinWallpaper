@@ -28,6 +28,7 @@ public:
     void SetFit(FitMode fit);
     void Close();
     bool IsReady() const { return ready_; }
+    bool HasVideoFrame() const { return videoFrameReady_; }
     bool IsImage() const { return !imagePixels_.empty(); }
     bool IsPaused() const { return IsImage() ? paused_ : !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && engine_->GetMuted(); }
@@ -43,6 +44,7 @@ private:
     void StepToFirstFrame();
     HWND window_{};
     bool ready_{}, paused_{};
+    bool videoFrameReady_{}, playbackValidated_{};
     FirstFrame firstFrame_{FirstFrame::Waiting};
     DWORD width_{}, height_{};
     FitMode fit_{};
