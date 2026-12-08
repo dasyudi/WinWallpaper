@@ -35,6 +35,7 @@ public:
     friend class SmokeTest;
     friend int RunSettingsTest(const fs::path& directory);
 private:
+    enum class DesktopRecovery { None, Resume, SignIn };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
@@ -48,7 +49,10 @@ private:
     void UpdateTray();
     void TrayMenu();
     void Balloon(const std::wstring& message, bool error = false);
+    void RestoreSavedWallpaper();
+    void ScheduleDesktopRecovery(DesktopRecovery reason, ULONGLONG delay);
     void RecoverDesktop();
+    void HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error);
     void OpenWallpaper();
     void CommitWallpaper();
     void FailPlayback(const Failure& error);
@@ -66,7 +70,8 @@ private:
     HPOWERNOTIFY sessionPowerNotify_{};
     UINT generation_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
-    bool stopping_{}, exiting_{}, recovering_{}, autoUnloaded_{};
+    bool stopping_{}, exiting_{}, autoUnloaded_{};
+    DesktopRecovery desktopRecovery_{DesktopRecovery::None};
     ULONGLONG recoveryAt_{}, playbackReadyBy_{};
     UINT recoveryAttempts_{};
     fs::path pendingVideo_, failedVideo_;

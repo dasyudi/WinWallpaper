@@ -404,6 +404,28 @@ int RunSettingsTest(const fs::path& directory) {
         loaded.active = image;
         loaded.Save(data);
         Expect(SameVideoPath(Settings::Load(data).active, image), "the active static wallpaper survives a restart");
+        App signIn(Options{.tray = true, .testSession = true, .dataDirectory = data});
+        signIn.RestoreSavedWallpaper();
+        Expect(signIn.desktopRecovery_ == App::DesktopRecovery::SignIn && !signIn.Wallpaper(),
+            "tray startup queues the saved wallpaper without opening a desktop window");
+        const Failure desktopNotReady(L"Explorer is not ready", DesktopNotReady);
+        signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, desktopNotReady);
+        Expect(signIn.desktopRecovery_ == App::DesktopRecovery::SignIn && signIn.recoveryAt_ > GetTickCount64() &&
+            signIn.LastError().empty(), "a temporarily unavailable desktop is retried in the background");
+        signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, desktopNotReady);
+        signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, desktopNotReady);
+        Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && !signIn.LastError().empty() &&
+            signIn.settings_.active == image && Settings::Load(data).active == image,
+            "sign-in retries stop after three attempts and preserve the saved wallpaper for next time");
+        signIn.RestoreSavedWallpaper();
+        const Failure notFound(L"Missing wallpaper", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+        signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, notFound);
+        Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && signIn.failedVideoMissing_ &&
+            signIn.failedVideo_ == image, "sign-in reports a missing wallpaper without retrying");
+        signIn.Stop();
+        signIn.RestoreSavedWallpaper();
+        Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && !signIn.Wallpaper(),
+            "an empty wallpaper selection does not queue a restore at sign-in");
         Player imagePlayer;
         imagePlayer.Open(nullptr, nullptr, 0, image, true, FitMode::Fit);
         Expect(imagePlayer.IsImage() && imagePlayer.IsReady() && imagePlayer.Width() == 2 && imagePlayer.Height() == 1,
@@ -550,7 +572,7 @@ void SmokeTest::Tick() {
         {
             const auto window = app_.wallpaper_;
             SendMessageW(app_.controller_, MsgWallpaperLost, app_.generation_ - 1, 0);
-            Expect(app_.wallpaper_ == window && player.IsReady() && !app_.recovering_,
+            Expect(app_.wallpaper_ == window && player.IsReady() && app_.desktopRecovery_ == App::DesktopRecovery::None,
                 "a stale wallpaper-destroy notification cannot stop the current player");
         }
         timeBefore_ = player.Time(); stage_ = 1; stageTime_ = now; break;
@@ -691,7 +713,7 @@ void SmokeTest::Tick() {
         app_.RefreshPolicy();
         Expect(app_.autoUnloaded_ && resourcesReleased(), "policy timer does not recreate resources while covered");
         SendMessageW(app_.controller_, app_.taskbarCreated_, 0, 0);
-        Expect(app_.autoUnloaded_ && resourcesReleased() && !app_.recovering_,
+        Expect(app_.autoUnloaded_ && resourcesReleased() && app_.desktopRecovery_ == App::DesktopRecovery::None,
             "taskbar recreation keeps an automatically unloaded wallpaper released");
         app_.Apply(app_.settings_.active);
         Expect(app_.autoUnloaded_ && resourcesReleased(), "applying a video while covered avoids allocating a decoder or GPU device");

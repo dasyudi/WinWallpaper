@@ -3,6 +3,7 @@
 namespace qj {
 struct DesktopTarget { HWND parent{}; HWND icons{}; RECT bounds{}; bool modern{}; };
 enum class DesktopCoverage { None, Fullscreen, WorkArea };
+inline const HRESULT DesktopNotReady = HRESULT_FROM_WIN32(ERROR_RETRY);
 DesktopTarget FindDesktop();
 void AttachToDesktop(HWND window, const DesktopTarget& target);
 bool IsFullscreenOnPrimary(DWORD ownProcess);

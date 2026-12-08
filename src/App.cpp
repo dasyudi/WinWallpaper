@@ -11,6 +11,8 @@ namespace qj {
 namespace {
 constexpr UINT_PTR PolicyTimer = 1, TestTimer = 2;
 constexpr ULONGLONG PlaybackLoadTimeout = 15000;
+constexpr ULONGLONG DesktopRetryDelay = 3000;
+constexpr UINT DesktopRecoveryAttempts = 3;
 const HRESULT MissingWallpaper = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 HICON MakeIcon() {
     HICON icon{};
@@ -60,10 +62,8 @@ int App::Run() {
         SetTimer(controller_, TestTimer, 200, nullptr);
         try { Import({options_.video}); } catch (const Failure& error) { ShowFailure(error, false); }
     } else {
-        if (!settings_.active.empty()) {
-            try { Apply(settings_.active); } catch (const Failure& error) { ShowFailure(error); }
-        }
-        if (!options_.background && (!options_.tray || settings_.videos.empty())) ShowLibrary();
+        RestoreSavedWallpaper();
+        if (!options_.background && !options_.tray) ShowLibrary();
     }
     MSG message{};
     int result{};
@@ -192,7 +192,7 @@ void App::CommitWallpaper() {
 void App::Stop(bool clearActive) {
     stopping_ = true; ++generation_; player_.Close();
     if (wallpaper_ && IsWindow(wallpaper_)) DestroyWindow(wallpaper_);
-    wallpaper_ = nullptr; stopping_ = false; recovering_ = false; autoUnloaded_ = false; playbackReadyBy_ = 0;
+    wallpaper_ = nullptr; stopping_ = false; desktopRecovery_ = DesktopRecovery::None; autoUnloaded_ = false; playbackReadyBy_ = 0;
     if (clearActive) {
         pendingVideo_.clear(); settings_.active.clear(); failedVideo_.clear(); lastError_.clear(); lastCommandError_.clear();
         settings_.manualPaused = false; policy_.manual = false;
@@ -234,12 +234,20 @@ void App::RefreshPolicy() {
     currentReason_ = reason;
     if (!staticWallpaper && settings_.releaseOnCover && settings_.pauseFullscreen &&
         (policy_.fullscreen || policy_.windowCovered) && !PlaybackPath().empty()) {
-        if (!autoUnloaded_) { Stop(false); autoUnloaded_ = true; UpdateUi(); }
+        if (!autoUnloaded_) {
+            const bool restoringAtSignIn = desktopRecovery_ == DesktopRecovery::SignIn;
+            Stop(false);
+            if (restoringAtSignIn) desktopRecovery_ = DesktopRecovery::SignIn;
+            autoUnloaded_ = true;
+            UpdateUi();
+        }
     } else if (autoUnloaded_) {
         if (!policy_.manual && !policy_.locked && !policy_.displayOff && !policy_.suspended) {
             autoUnloaded_ = false;
-            try { OpenWallpaper(); }
-            catch (const Failure& error) { FailPlayback(error); }
+            if (desktopRecovery_ != DesktopRecovery::SignIn) {
+                try { OpenWallpaper(); }
+                catch (const Failure& error) { FailPlayback(error); }
+            }
             UpdateUi();
         }
     } else player_.SetPaused(reason != PauseReason::None);
@@ -298,20 +306,42 @@ void App::TrayMenu() {
     const UINT command = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, controller_, nullptr));
     DestroyMenu(menu); PostMessageW(controller_, WM_NULL, 0, 0); if (command) Command(command);
 }
+void App::RestoreSavedWallpaper() {
+    if (settings_.active.empty()) return;
+    if (options_.tray) {
+        ScheduleDesktopRecovery(DesktopRecovery::SignIn, 0);
+        return;
+    }
+    try { Apply(settings_.active); } catch (const Failure& error) { ShowFailure(error); }
+}
+void App::ScheduleDesktopRecovery(DesktopRecovery reason, ULONGLONG delay) {
+    desktopRecovery_ = reason;
+    recoveryAttempts_ = 0;
+    recoveryAt_ = GetTickCount64() + delay;
+}
 void App::RecoverDesktop() {
-    if (!recovering_ || autoUnloaded_ || PlaybackPath().empty() || GetTickCount64() < recoveryAt_) return;
-    recovering_ = false;
+    if (desktopRecovery_ == DesktopRecovery::None || autoUnloaded_ || PlaybackPath().empty() || GetTickCount64() < recoveryAt_) return;
+    const auto reason = desktopRecovery_;
+    desktopRecovery_ = DesktopRecovery::None;
     try {
         OpenWallpaper();
         recoveryAttempts_ = 0;
         UpdateUi();
     } catch (const Failure& error) {
-        if (error.code == MissingWallpaper || ++recoveryAttempts_ >= 3) {
-            FailPlayback(error);
-        } else {
-            recovering_ = true;
-            recoveryAt_ = GetTickCount64() + 3000;
-        }
+        HandleDesktopRecoveryFailure(reason, error);
+    }
+}
+void App::HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error) {
+    const bool signIn = reason == DesktopRecovery::SignIn;
+    const bool retryable = signIn ? error.code == DesktopNotReady : error.code != MissingWallpaper;
+    if (retryable && ++recoveryAttempts_ < DesktopRecoveryAttempts) {
+        desktopRecovery_ = reason;
+        recoveryAt_ = GetTickCount64() + DesktopRetryDelay;
+    } else if (signIn) {
+        desktopRecovery_ = DesktopRecovery::None;
+        ShowFailure(error, false, PlaybackPath());
+    } else {
+        FailPlayback(error);
     }
 }
 LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -326,7 +356,10 @@ LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wparam, L
 LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (taskbarCreated_ && message == taskbarCreated_) {
         if (!options_.smoke && !options_.testSession) AddTray();
-        if (!autoUnloaded_ && !PlaybackPath().empty()) { Stop(false); recovering_ = true; recoveryAttempts_ = 0; recoveryAt_ = GetTickCount64() + 1500; }
+        if (desktopRecovery_ != DesktopRecovery::SignIn && !autoUnloaded_ && !PlaybackPath().empty()) {
+            Stop(false);
+            ScheduleDesktopRecovery(DesktopRecovery::Resume, 1500);
+        }
         return 0;
     }
     switch (message) {
@@ -365,7 +398,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
             FailPlayback(Failure(L"视频无法播放，请检查文件或尝试 H.264 编码的 MP4。", FAILED(error) ? error : E_FAIL));
         } else if (code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST) {
             if (!pendingVideo_.empty()) FailPlayback(Failure(L"加载视频时显卡设备不可用。", FAILED(error) ? error : E_FAIL));
-            else { Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 1500; recoveryAttempts_ = 0; }
+            else { Stop(false); ScheduleDesktopRecovery(DesktopRecovery::Resume, 1500); }
         } else UpdateUi();
         return 0;
     }
@@ -373,7 +406,11 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP) TrayMenu();
         else if (LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) ShowLibrary(); return 0;
     case MsgWallpaperLost:
-        if (wparam == generation_ && !stopping_ && !exiting_ && !autoUnloaded_ && !PlaybackPath().empty()) { Stop(false); recovering_ = true; recoveryAt_ = GetTickCount64() + 2000; recoveryAttempts_ = 0; } return 0;
+        if (wparam == generation_ && !stopping_ && !exiting_ && !autoUnloaded_ && !PlaybackPath().empty()) {
+            Stop(false);
+            ScheduleDesktopRecovery(DesktopRecovery::Resume, 2000);
+        }
+        return 0;
     case MsgShow: ShowLibrary(); return 0;
     case MsgPause: if (!policy_.manual) Command(IdPause); return 0;
     case MsgResume: if (policy_.manual) Command(IdPause); return 0;
