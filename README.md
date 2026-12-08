@@ -1,4 +1,4 @@
-# WinWallpaper 0.2.3
+# WinWallpaper 0.2.4
 
 WinWallpaper 是 Windows 11 上的本地图片和视频壁纸软件。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。静态图片使用 Windows Imaging Component 解码。支持主显示器。
 
@@ -22,6 +22,7 @@ WinWallpaper 是 Windows 11 上的本地图片和视频壁纸软件。管理界�
 
 ## 功能
 
+- 在壁纸页输入文件名的一部分，可同时筛选图片和视频，支持搜索扩展名且不区分大小写。清空输入框可恢复完整列表。
 - 应用程序、任务栏、托盘和标题栏统一使用侧脸头像图标。
 - 本地导入与拖放，最多保存 100 条壁纸记录。
 - 两个分区均按显示项目加载缩略图，同时最多读取两个；右键壁纸卡片可“刷新缩略图”。读取失败后可以重试，关闭管理窗口会取消待处理请求。
