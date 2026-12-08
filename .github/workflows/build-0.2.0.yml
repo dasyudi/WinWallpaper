@@ -22,17 +22,26 @@ jobs:
         shell: powershell
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall-x64.exe'
-          Invoke-WebRequest 'https://aka.ms/windowsappsdk/2.7/latest/windowsappruntimeinstall-x64.exe' -OutFile $installer
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing 'https://aka.ms/windowsappsdk/2.7/latest/windowsappruntimeinstall-x64.exe' -OutFile $installer
           $process = Start-Process $installer -ArgumentList '--quiet' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Windows App Runtime installer returned $($process.ExitCode)." }
       - name: Verify the Windows build and the extracted portable package
         shell: powershell
         run: |
-          .\test.ps1 -SkipBuild
-          $archive = 'dist\WinWallpaper-0.2.0-win-x64.zip'
-          Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'WinWallpaper')
-          $package = Join-Path $env:RUNNER_TEMP 'WinWallpaper\WinWallpaper-0.2.0-win-x64'
-          .\test-package.ps1 -ApplicationDirectory $package
+          try {
+            .\test.ps1 -SkipBuild
+            $archive = 'dist\WinWallpaper-0.2.0-win-x64.zip'
+            Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'WinWallpaper')
+            $package = Join-Path $env:RUNNER_TEMP 'WinWallpaper\WinWallpaper-0.2.0-win-x64'
+            .\test-package.ps1 -ApplicationDirectory $package
+          } catch {
+            $message = $_.Exception.Message -replace '\r?\n', '%0A'
+            Write-Host "::error::$message"
+            Get-ChildItem 'artifacts\background' -Filter '*.txt' -ErrorAction SilentlyContinue |
+              Select-String '^FAIL ' | ForEach-Object { Write-Host "::error::$($_.Line)" }
+            throw
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -41,3 +50,20 @@ jobs:
           path: |
             dist/WinWallpaper-0.2.0-win-x64.zip
             dist/WinWallpaper-0.2.0-win-x64.zip.sha256
+  stage-release:
+    needs: windows-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: WinWallpaper-0.2.0-win-x64
+      - name: Stage the verified package for release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check WinWallpaper-0.2.0-win-x64.zip.sha256
+          gh release create v0.2.0 WinWallpaper-0.2.0-win-x64.zip WinWallpaper-0.2.0-win-x64.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title 'WinWallpaper 0.2.0' --notes '新增静态图片壁纸。图片与视频分区展示，图片在上方。图片支持单独设置画面适配，暂停和静音仅用于视频。'
