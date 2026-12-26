@@ -192,7 +192,8 @@
                         </StackPanel>
                         <StackPanel x:Name="LibraryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Button x:Name="ApplySelectedButton" Content="设为壁纸" IsEnabled="False" Click="ApplySelected_Click" />
-                            <Button x:Name="RepairPathsButton" Content="修复路径" IsEnabled="False" Click="RepairPaths_Click" />
+                            <Button x:Name="RepairPathsButton" Content="修复路径" IsEnabled="False" Click="RepairPaths_Click"
+                                ToolTipService.ToolTip="刷新壁纸路径并自动找回改名或移动的壁纸" />
                             <DropDownButton x:Name="ImportButton" Background="{ThemeResource AccentFillColorDefaultBrush}"
                                 Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" AutomationProperties.Name="导入壁纸">
                                 <DropDownButton.Content>

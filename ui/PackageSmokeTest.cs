@@ -222,8 +222,15 @@ public sealed partial class MainWindow
                 !imageSources[1].IsFolder && imageSources[1].Path == png.Path &&
                 videoSources.Count == 2 && videoSources[0].IsFolder && videoSources[0].Path == @"C:\SharedFolder" &&
                 !videoSources[1].IsFolder && videoSources[1].Path == options.Video &&
-                emptyFolderSources.Count == 1 && EmptyFoldersCard.Visibility == Visibility.Visible,
+                emptyFolderSources.Count == 1 && EmptyFoldersCard.Visibility == Visibility.Visible &&
+                RepairPathsButton.IsEnabled,
                 "settings sources separate image/video folders, standalone files, and empty folders");
+            ApplyState(new CoreState
+            {
+                Version = CoreClient.ExpectedVersion,
+                Folders = [new() { Path = @"C:\EmptyFolder", Available = false, ImageCount = 0, VideoCount = 0 }]
+            });
+            Expect(RepairPathsButton.IsEnabled, "refresh/repair button stays enabled when folder sources exist");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
             Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed &&
                 StartupUpdatePanel.Visibility == Visibility.Collapsed && EmptyFoldersCard.Visibility == Visibility.Collapsed &&

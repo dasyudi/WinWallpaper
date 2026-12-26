@@ -15,12 +15,44 @@ public sealed partial class MainWindow
         try
         {
             var token = thumbnailLifetime.Token;
-            var paths = state.StandaloneFiles.Length > 0 ? state.StandaloneFiles : state.Videos;
-            var (missingCount, unavailableCount) = await Task.Run(() => WallpaperRelocation.CountMissing(paths, token), token);
+            var beforeVideos = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var beforeFolders = state.Folders.Select(folder => folder.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            lastAutoRescanAt = DateTimeOffset.UtcNow;
+            ApplyState(await core.SendAsync("rescan"));
+            if (closing) return;
+            RefreshRecoveredThumbnails();
+
+            var added = state.Videos.Count(path => !beforeVideos.Contains(path));
+            var removed = beforeVideos.Count(path => !state.Videos.Contains(path, StringComparer.OrdinalIgnoreCase));
+            var foldersUpdated = state.Folders.Any(folder => !beforeFolders.Contains(folder.Path));
+            var unavailableFolders = state.Folders.Count(folder => !folder.Available);
+
+            var standalonePaths = state.StandaloneFiles;
+            var (missingCount, unavailableCount) = standalonePaths.Length > 0
+                ? await Task.Run(() => WallpaperRelocation.CountMissing(standalonePaths, token), token)
+                : (0, 0);
             if (closing) return;
             if (missingCount == 0 && unavailableCount == 0)
             {
-                ShowImportMessage("当前所有壁纸路径均有效", "没有需要修复的路径。", InfoBarSeverity.Informational, autoClose: true);
+                var changed = added > 0 || removed > 0 || foldersUpdated;
+                if (unavailableFolders > 0)
+                {
+                    ShowImportMessage(changed ? "已刷新壁纸路径" : "已刷新，存在不可用文件夹",
+                        $"仍有 {unavailableFolders} 个壁纸文件夹不可用，可在「设置 → 壁纸来源」中查看。",
+                        InfoBarSeverity.Warning, autoClose: false);
+                }
+                else if (changed)
+                {
+                    var summary = added > 0 && removed > 0 ? $"已自动同步 {added} 个变更路径。" :
+                        added > 0 ? $"新识别 {added} 个壁纸。" :
+                        foldersUpdated ? "已自动更新改名或移动的文件夹路径。" :
+                        "已同步最新壁纸列表。";
+                    ShowImportMessage("已刷新壁纸路径", summary, InfoBarSeverity.Success, autoClose: true);
+                }
+                else
+                {
+                    ShowImportMessage("已刷新，当前所有壁纸路径均有效", "没有需要修复的路径。", InfoBarSeverity.Informational, autoClose: true);
+                }
                 return;
             }
             var picker = new FolderPicker();
@@ -36,7 +68,7 @@ public sealed partial class MainWindow
 
             ShowImportMessage("正在查找缺失的壁纸…", "", InfoBarSeverity.Informational, autoClose: false);
             var root = folder.Path;
-            var plan = await Task.Run(() => WallpaperRelocation.Scan(root, paths, token), token);
+            var plan = await Task.Run(() => WallpaperRelocation.Scan(root, standalonePaths, token), token);
             if (closing) return;
             if (plan.Arguments.Length > 0)
                 ApplyState(await core.SendAsync("relocate-batch", plan.Arguments));
@@ -70,7 +102,7 @@ public sealed partial class MainWindow
         finally
         {
             repairingPaths = false;
-            if (!closing) RepairPathsButton.IsEnabled = state.Videos.Length > 0;
+            if (!closing) RepairPathsButton.IsEnabled = state.StandaloneFiles.Length > 0 || state.Videos.Length > 0 || state.Folders.Length > 0;
         }
     }
 }

@@ -82,7 +82,7 @@ App::App(Options options) : options_(std::move(options)) {
     dataDirectory_ = options_.smoke ? options_.reportDirectory / L"data" :
         options_.dataDirectory.empty() ? DefaultDataDirectory() : options_.dataDirectory;
     settings_ = options_.smoke ? Settings{} : Settings::Load(dataDirectory_);
-    RebuildLibrary();
+    ReconcileLibrary(!options_.smoke, true);
     policy_.manual = settings_.manualPaused;
     policy_.pauseFullscreen = settings_.pauseFullscreen;
     icon_ = MakeIcon();
@@ -250,6 +250,285 @@ void App::RebuildLibrary() {
     folderStatuses_ = std::move(statuses);
     statusDirty_ = true;
 }
+void App::ReconcileLibrary(bool persistChanges, bool ignoreSaveFailure) {
+    auto next = settings_;
+    auto nextPending = pendingVideo_;
+    auto nextFailed = failedVideo_;
+    bool changed = false;
+    bool clearFailedError = false;
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    const auto isUnderAnyFolder = [&](const fs::path& file) {
+        return std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(file, folder); });
+    };
+    const auto transferPreferences = [&](const fs::path& from, const fs::path& to) {
+        if (SameVideoPath(from, to)) return;
+        if (next.HasPreferences(from)) {
+            const auto prefs = next.PreferencesFor(from);
+            if (!next.HasPreferences(to)) {
+                next.SetPreferences(to, prefs, false);
+                changed = true;
+            }
+            next.ForgetPreferences(from);
+            changed = true;
+        }
+    };
+    const auto migrateRuntimePath = [&](const fs::path& from, const fs::path& to) {
+        if (SameVideoPath(from, to)) return;
+        if (!next.active.empty() && SameVideoPath(next.active, from)) {
+            next.active = to;
+            changed = true;
+        }
+        if (!nextPending.empty() && SameVideoPath(nextPending, from)) {
+            nextPending = to;
+        }
+        if (!nextFailed.empty() && SameVideoPath(nextFailed, from)) {
+            nextFailed.clear();
+            clearFailedError = true;
+        }
+    };
+
+    // Phase 1: Reconcile renamed or moved folder sources via NTFS File ID.
+    std::vector<std::pair<fs::path, fs::path>> rebasedFolders;
+    std::vector<fs::path> updatedFolders;
+    updatedFolders.reserve(next.folders.size());
+    for (const auto& folder : next.folders) {
+        fs::path target = folder;
+        if (!IsDirectory(folder) || IsReparsePoint(folder)) {
+            const auto id = next.IdentityFor(folder, true);
+            if (id.valid) {
+                const auto resolved = ResolveFileByIdentity(id, true, folder);
+                if (!resolved.empty() && !SameVideoPath(resolved, folder)) {
+                    target = resolved;
+                    rebasedFolders.emplace_back(folder, resolved);
+                    next.RenameIdentity(folder, resolved, true);
+                    changed = true;
+                }
+            }
+        }
+        if (!contains(updatedFolders, target)) updatedFolders.push_back(std::move(target));
+        else changed = true;
+    }
+    next.folders = std::move(updatedFolders);
+    for (const auto& [oldFolder, newFolder] : rebasedFolders) {
+        if (!next.active.empty() && IsPathUnderFolder(next.active, oldFolder)) {
+            next.active = RebasePathUnderFolder(next.active, oldFolder, newFolder);
+            changed = true;
+        }
+        if (!nextPending.empty() && IsPathUnderFolder(nextPending, oldFolder))
+            nextPending = RebasePathUnderFolder(nextPending, oldFolder, newFolder);
+        if (!nextFailed.empty() && IsPathUnderFolder(nextFailed, oldFolder)) {
+            nextFailed.clear();
+            clearFailedError = true;
+        }
+        std::vector<fs::path> updatedExcluded;
+        updatedExcluded.reserve(next.excluded.size());
+        for (const auto& entry : next.excluded) {
+            const auto rebased = IsPathUnderFolder(entry, oldFolder) ? RebasePathUnderFolder(entry, oldFolder, newFolder) : entry;
+            if (!contains(updatedExcluded, rebased)) updatedExcluded.push_back(rebased);
+        }
+        next.excluded = std::move(updatedExcluded);
+        std::vector<WallpaperOptions> updatedOptions;
+        updatedOptions.reserve(next.wallpaperOptions.size());
+        for (const auto& opt : next.wallpaperOptions) {
+            if (!IsPathUnderFolder(opt.path, oldFolder)) {
+                updatedOptions.push_back(opt);
+                continue;
+            }
+            const auto rebased = RebasePathUnderFolder(opt.path, oldFolder, newFolder);
+            const auto existing = std::find_if(updatedOptions.begin(), updatedOptions.end(),
+                [&](const WallpaperOptions& item) { return SameVideoPath(item.path, rebased); });
+            if (existing == updatedOptions.end()) updatedOptions.push_back({rebased, opt.preferences});
+        }
+        next.wallpaperOptions = std::move(updatedOptions);
+        std::vector<FileIdentityEntry> updatedFileIds;
+        updatedFileIds.reserve(next.fileIds.size());
+        for (const auto& entry : next.fileIds) {
+            if (entry.directory || !IsPathUnderFolder(entry.path, oldFolder)) {
+                updatedFileIds.push_back(entry);
+                continue;
+            }
+            const auto rebased = RebasePathUnderFolder(entry.path, oldFolder, newFolder);
+            const auto existing = std::find_if(updatedFileIds.begin(), updatedFileIds.end(),
+                [&](const FileIdentityEntry& item) { return !item.directory && SameVideoPath(item.path, rebased); });
+            if (existing == updatedFileIds.end()) updatedFileIds.push_back({rebased, false, entry.identity});
+        }
+        next.fileIds = std::move(updatedFileIds);
+        std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, newFolder); });
+    }
+
+    // Phase 2: Reconcile renamed or moved standalone files via NTFS File ID (auto-follow on same volume).
+    std::vector<fs::path> updatedVideos;
+    updatedVideos.reserve(next.videos.size());
+    for (const auto& file : next.videos) {
+        if (IsFile(file)) {
+            if (!contains(updatedVideos, file)) updatedVideos.push_back(file);
+            continue;
+        }
+        const auto id = next.IdentityFor(file, false);
+        fs::path resolved;
+        if (id.valid) {
+            const auto candidate = ResolveFileByIdentity(id, false, file);
+            if (!candidate.empty() && !SameVideoPath(candidate, file) && IsImage(file) == IsImage(candidate))
+                resolved = candidate;
+        }
+        if (resolved.empty()) {
+            if (!contains(updatedVideos, file)) updatedVideos.push_back(file);
+            continue;
+        }
+        changed = true;
+        if (isUnderAnyFolder(resolved)) {
+            std::erase_if(next.excluded, [&](const fs::path& entry) { return SameVideoPath(entry, resolved); });
+            transferPreferences(file, resolved);
+            next.RenameIdentity(file, resolved, false);
+            migrateRuntimePath(file, resolved);
+        } else if (contains(updatedVideos, resolved) ||
+            std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& existing) {
+                return !SameVideoPath(existing, file) && SameVideoPath(existing, resolved);
+            })) {
+            next.ForgetPreferences(file);
+            next.ForgetIdentity(file, false);
+            migrateRuntimePath(file, resolved);
+        } else {
+            updatedVideos.push_back(resolved);
+            transferPreferences(file, resolved);
+            next.RenameIdentity(file, resolved, false);
+            migrateRuntimePath(file, resolved);
+        }
+    }
+    next.videos = std::move(updatedVideos);
+
+    // Phase 3: Reconcile folder-tracked files via NTFS File ID ONLY when still inside an added folder.
+    std::vector<fs::path> folderTracked;
+    const auto collectTracked = [&](const fs::path& path) {
+        if (path.empty() || contains(next.videos, path) || contains(folderTracked, path)) return;
+        folderTracked.push_back(path);
+    };
+    collectTracked(next.active);
+    collectTracked(nextPending);
+    for (const auto& opt : next.wallpaperOptions) collectTracked(opt.path);
+    for (const auto& entry : next.excluded) collectTracked(entry);
+    for (const auto& oldPath : folderTracked) {
+        if (IsFile(oldPath)) continue;
+        const auto id = next.IdentityFor(oldPath, false);
+        if (!id.valid) continue;
+        const auto resolved = ResolveFileByIdentity(id, false, oldPath);
+        if (resolved.empty() || SameVideoPath(resolved, oldPath) || IsImage(oldPath) != IsImage(resolved))
+            continue;
+        // Folder wallpapers moved outside all added folders do NOT follow.
+        if (!isUnderAnyFolder(resolved)) continue;
+        changed = true;
+        transferPreferences(oldPath, resolved);
+        const auto excludedIt = std::find_if(next.excluded.begin(), next.excluded.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, oldPath); });
+        if (excludedIt != next.excluded.end()) {
+            if (contains(next.excluded, resolved)) next.excluded.erase(excludedIt);
+            else *excludedIt = resolved;
+        }
+        next.RenameIdentity(oldPath, resolved, false);
+        migrateRuntimePath(oldPath, resolved);
+    }
+
+    // Phase 4: Scan folders with the updated settings to build resolved library and folder availability.
+    const auto oldSettings = settings_;
+    const auto oldResolved = resolvedVideos_;
+    const auto oldStatuses = folderStatuses_;
+    settings_ = next;
+    RebuildLibrary();
+
+    // Phase 5: Prune orphaned folder metadata for available folders, and backfill File IDs.
+    const auto isUnderUnavailableFolder = [&](const fs::path& path) {
+        return std::any_of(folderStatuses_.begin(), folderStatuses_.end(), [&](const FolderSourceStatus& status) {
+            return !status.available && IsPathUnderFolder(path, status.path);
+        });
+    };
+    const auto removedPrefs = std::erase_if(next.wallpaperOptions, [&](const WallpaperOptions& opt) {
+        if (contains(next.videos, opt.path) || InLibrary(opt.path) || contains(next.excluded, opt.path)) return false;
+        return !isUnderUnavailableFolder(opt.path);
+    });
+    if (removedPrefs > 0) changed = true;
+    const auto removedExcluded = std::erase_if(next.excluded, [&](const fs::path& entry) {
+        if (contains(next.videos, entry)) return true;
+        if (isUnderUnavailableFolder(entry)) return false;
+        return !isUnderAnyFolder(entry) || !IsFile(entry);
+    });
+    if (removedExcluded > 0) changed = true;
+
+    const bool activeMissing = !next.active.empty() && !InLibrary(next.active);
+    const bool pendingMissing = !nextPending.empty() && !InLibrary(nextPending);
+    if (activeMissing) {
+        next.active.clear();
+        if (nextPending.empty() || pendingMissing) next.manualPaused = false;
+        changed = true;
+    }
+
+    const auto captureId = [&](const fs::path& path, bool directory) {
+        if (path.empty()) return;
+        if (directory ? (!IsDirectory(path) || IsReparsePoint(path)) : !IsFile(path)) return;
+        if (const auto id = ReadFileIdentity(path, directory); id.valid && next.SetIdentity(path, directory, id))
+            changed = true;
+    };
+    for (const auto& folder : next.folders) captureId(folder, true);
+    for (const auto& file : next.videos) captureId(file, false);
+    captureId(next.active, false);
+    if (!pendingMissing) captureId(nextPending, false);
+    for (const auto& opt : next.wallpaperOptions) captureId(opt.path, false);
+    for (const auto& entry : next.excluded) captureId(entry, false);
+
+    const auto removedIds = std::erase_if(next.fileIds, [&](const FileIdentityEntry& entry) {
+        if (!entry.identity.valid) return true;
+        if (entry.directory) return !contains(next.folders, entry.path);
+        if (!next.active.empty() && SameVideoPath(next.active, entry.path)) return false;
+        if (!pendingMissing && !nextPending.empty() && SameVideoPath(nextPending, entry.path)) return false;
+        if (contains(next.videos, entry.path) || contains(next.excluded, entry.path)) return false;
+        return !next.HasPreferences(entry.path);
+    });
+    if (removedIds > 0) changed = true;
+
+    // Phase 6: Persist reconciled settings and keep runtime playback consistent.
+    if (persistChanges && changed) {
+        try {
+            next.Save(dataDirectory_);
+        } catch (...) {
+            if (!ignoreSaveFailure) {
+                settings_ = oldSettings;
+                resolvedVideos_ = oldResolved;
+                folderStatuses_ = oldStatuses;
+                throw;
+            }
+        }
+    }
+    settings_ = std::move(next);
+    pendingVideo_ = std::move(nextPending);
+    if (clearFailedError || (!nextFailed.empty() && !InLibrary(nextFailed))) {
+        failedVideo_.clear();
+        lastError_.clear();
+        failedVideoMissing_ = false;
+    } else {
+        failedVideo_ = std::move(nextFailed);
+    }
+    if (activeMissing) DiscardRetainedWallpaper();
+    if (pendingMissing) {
+        pendingVideo_.clear();
+        const bool restored = RestoreRetainedWallpaper();
+        if (restored) {
+            const auto prefs = settings_.PreferencesFor(settings_.active);
+            if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+                ReloadAudioMode();
+            RefreshPolicy();
+        } else {
+            Stop(false);
+            if (!settings_.active.empty() && controller_) Apply(settings_.active);
+        }
+    } else if (activeMissing && pendingVideo_.empty()) {
+        Stop(false);
+        policy_.manual = settings_.manualPaused;
+    }
+    statusDirty_ = true;
+    if (controller_) UpdateTray();
+}
 void App::Import(const std::vector<fs::path>& paths) {
     auto next = settings_;
     const bool wasEmpty = resolvedVideos_.empty();
@@ -283,6 +562,8 @@ void App::Import(const std::vector<fs::path>& paths) {
         } else {
             next.videos.push_back(absolute);
             next.SetPreferences(absolute, {}, false);
+            if (const auto id = ReadFileIdentity(absolute, false); id.valid)
+                next.SetIdentity(absolute, false, id);
             seen.push_back(absolute);
             if (firstAdded.empty()) firstAdded = absolute;
             ++result.added;
@@ -313,6 +594,8 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
         if (contains(next.folders, normalized)) { ++result.duplicate; continue; }
         if (next.folders.size() >= MaxFolders) { ++result.full; continue; }
         next.folders.push_back(normalized);
+        if (const auto id = ReadFileIdentity(normalized, true); id.valid)
+            next.SetIdentity(normalized, true, id);
         std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
         std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
         ++result.foldersAdded;
@@ -337,6 +620,7 @@ void App::RemoveFolder(const fs::path& folder) {
     if (found == next.folders.end()) throw Failure(L"未找到该壁纸文件夹", E_INVALIDARG);
     const auto previous = resolvedVideos_;
     next.folders.erase(found);
+    next.ForgetIdentity(normalized, true);
     std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
     const auto oldSettings = settings_;
     const auto oldResolved = resolvedVideos_;
@@ -350,7 +634,10 @@ void App::RemoveFolder(const fs::path& folder) {
         if (pendingVideo_.empty()) next.manualPaused = false;
     }
     for (const auto& entry : previous) {
-        if (!InLibrary(entry)) next.ForgetPreferences(entry);
+        if (!InLibrary(entry)) {
+            next.ForgetPreferences(entry);
+            next.ForgetIdentity(entry, false);
+        }
     }
     try {
         next.Save(dataDirectory_);
@@ -429,6 +716,10 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     return true;
 }
 void App::OpenWallpaper(double startTime) {
+    if (!PlaybackPath().empty() && !IsFile(PlaybackPath())) {
+        ReconcileLibrary(true, true);
+        if (PlaybackPath().empty()) return;
+    }
     const auto& path = PlaybackPath();
     if (!IsFile(path)) throw Failure(L"找不到原壁纸文件，请重新定位。", MissingWallpaper);
     OpenWallpaperOn(FindDesktop(), startTime);
@@ -531,6 +822,8 @@ void App::CommitWallpaper() {
     if (!pendingVideo_.empty()) {
         auto next = settings_;
         next.active = pendingVideo_;
+        if (const auto id = ReadFileIdentity(next.active, false); id.valid)
+            next.SetIdentity(next.active, false, id);
         if (IsImage(next.active)) {
             next.manualPaused = false;
             policy_.manual = false;

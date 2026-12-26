@@ -124,6 +124,110 @@ bool ParseIniVolume(const std::wstring& text, int& out) {
     out = value;
     return true;
 }
+int HexNibble(wchar_t ch) {
+    if (ch >= L'0' && ch <= L'9') return ch - L'0';
+    if (ch >= L'a' && ch <= L'f') return 10 + (ch - L'a');
+    if (ch >= L'A' && ch <= L'F') return 10 + (ch - L'A');
+    return -1;
+}
+bool ParseHexUInt64(const std::wstring& text, ULONGLONG& out) {
+    if (text.empty() || text.size() > 16) return false;
+    ULONGLONG value = 0;
+    for (wchar_t ch : text) {
+        const int nibble = HexNibble(ch);
+        if (nibble < 0) return false;
+        value = (value << 4) | static_cast<ULONGLONG>(nibble);
+    }
+    out = value;
+    return true;
+}
+bool ParseHexBytes16(const std::wstring& text, std::array<unsigned char, 16>& out) {
+    if (text.size() != 32) return false;
+    for (size_t i = 0; i < 16; ++i) {
+        const int hi = HexNibble(text[i * 2]);
+        const int lo = HexNibble(text[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<unsigned char>((hi << 4) | lo);
+    }
+    return true;
+}
+std::wstring FormatHexUInt64(ULONGLONG value) {
+    constexpr wchar_t digits[] = L"0123456789ABCDEF";
+    std::wstring text(16, L'0');
+    for (int i = 15; i >= 0; --i) {
+        text[static_cast<size_t>(i)] = digits[value & 0xF];
+        value >>= 4;
+    }
+    return text;
+}
+std::wstring FormatHexBytes16(const std::array<unsigned char, 16>& bytes) {
+    constexpr wchar_t digits[] = L"0123456789ABCDEF";
+    std::wstring text;
+    text.reserve(32);
+    for (unsigned char byte : bytes) {
+        text.push_back(digits[byte >> 4]);
+        text.push_back(digits[byte & 0xF]);
+    }
+    return text;
+}
+HANDLE OpenMatchingVolumeRoot(const std::wstring& rootPath, ULONGLONG expectedSerial) {
+    if (rootPath.empty()) return INVALID_HANDLE_VALUE;
+    const HANDLE handle = CreateFileW(
+        rootPath.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    FILE_ID_INFO volInfo{};
+    const bool matched =
+        GetFileInformationByHandleEx(handle, FileIdInfo, &volInfo, sizeof(volInfo)) != FALSE &&
+        volInfo.VolumeSerialNumber == expectedSerial;
+    if (matched) return handle;
+    CloseHandle(handle);
+    return INVALID_HANDLE_VALUE;
+}
+HANDLE OpenVolumeBySerial(ULONGLONG volumeSerial, const fs::path& hintPath) {
+    if (volumeSerial == 0) return INVALID_HANDLE_VALUE;
+    std::wstring triedRoot;
+    if (!hintPath.empty()) {
+        std::wstring volumeRoot(std::max<size_t>(MAX_PATH, hintPath.native().size() + 2), L'\0');
+        if (GetVolumePathNameW(hintPath.c_str(), volumeRoot.data(), static_cast<DWORD>(volumeRoot.size()))) {
+            volumeRoot.resize(wcslen(volumeRoot.c_str()));
+            triedRoot = volumeRoot;
+            if (HANDLE handle = OpenMatchingVolumeRoot(triedRoot, volumeSerial); handle != INVALID_HANDLE_VALUE)
+                return handle;
+        }
+        const auto fallbackRoot = hintPath.root_path().wstring();
+        if (!fallbackRoot.empty() && CompareStringOrdinal(fallbackRoot.c_str(), -1, triedRoot.c_str(), -1, TRUE) != CSTR_EQUAL) {
+            if (HANDLE handle = OpenMatchingVolumeRoot(fallbackRoot, volumeSerial); handle != INVALID_HANDLE_VALUE)
+                return handle;
+            if (triedRoot.empty()) triedRoot = fallbackRoot;
+        }
+    }
+    const DWORD needed = GetLogicalDriveStringsW(0, nullptr);
+    if (needed == 0 || needed > 32768) return INVALID_HANDLE_VALUE;
+    std::wstring drives(needed + 1, L'\0');
+    const DWORD written = GetLogicalDriveStringsW(static_cast<DWORD>(drives.size()), drives.data());
+    if (written == 0 || written >= drives.size()) return INVALID_HANDLE_VALUE;
+    for (const wchar_t* cursor = drives.c_str(); *cursor; cursor += wcslen(cursor) + 1) {
+        if (!triedRoot.empty() && CompareStringOrdinal(cursor, -1, triedRoot.c_str(), -1, TRUE) == CSTR_EQUAL)
+            continue;
+        const UINT driveType = GetDriveTypeW(cursor);
+        if (driveType != DRIVE_FIXED && driveType != DRIVE_REMOVABLE && driveType != DRIVE_RAMDISK)
+            continue;
+        if (HANDLE handle = OpenMatchingVolumeRoot(cursor, volumeSerial); handle != INVALID_HANDLE_VALUE)
+            return handle;
+    }
+    return INVALID_HANDLE_VALUE;
+}
+std::wstring StripExtendedPathPrefix(std::wstring path) {
+    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + path.substr(8);
+    if (path.rfind(L"\\\\?\\", 0) == 0) return path.substr(4);
+    return path;
+}
 }
 fs::path NormalizeWallpaperPath(const fs::path& path) {
     const auto& text = path.native();
@@ -153,8 +257,107 @@ bool IsPathUnderFolder(const fs::path& file, const fs::path& folder) {
     return folderText.back() == L'\\' || folderText.back() == L'/' ||
         fileText[folderText.size()] == L'\\' || fileText[folderText.size()] == L'/';
 }
+fs::path RebasePathUnderFolder(const fs::path& file, const fs::path& oldFolder, const fs::path& newFolder) {
+    if (!IsPathUnderFolder(file, oldFolder)) return file;
+    const auto fileText = file.lexically_normal().wstring();
+    const auto oldText = oldFolder.lexically_normal().wstring();
+    size_t offset = oldText.size();
+    while (offset < fileText.size() && (fileText[offset] == L'\\' || fileText[offset] == L'/')) ++offset;
+    return (newFolder / fs::path(fileText.substr(offset))).lexically_normal();
+}
 bool SameVideoPath(const fs::path& left, const fs::path& right) {
     return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+bool IsInRecycleBin(const fs::path& path) {
+    for (const auto& part : path) {
+        const auto name = part.wstring();
+        if (CompareStringOrdinal(name.c_str(), -1, L"$Recycle.Bin", -1, TRUE) == CSTR_EQUAL ||
+            CompareStringOrdinal(name.c_str(), -1, L"RECYCLER", -1, TRUE) == CSTR_EQUAL)
+            return true;
+    }
+    return false;
+}
+FileIdentity ReadFileIdentity(const fs::path& path, bool directory) {
+    if (path.empty()) return {};
+    const HANDLE handle = CreateFileW(
+        path.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return {};
+    FILE_STANDARD_INFO stdInfo{};
+    FILE_ID_INFO idInfo{};
+    const bool ok =
+        GetFileInformationByHandleEx(handle, FileStandardInfo, &stdInfo, sizeof(stdInfo)) != FALSE &&
+        bool(stdInfo.Directory) == directory &&
+        !stdInfo.DeletePending &&
+        GetFileInformationByHandleEx(handle, FileIdInfo, &idInfo, sizeof(idInfo)) != FALSE;
+    CloseHandle(handle);
+    if (!ok) return {};
+    FileIdentity result{};
+    result.volumeSerial = idInfo.VolumeSerialNumber;
+    memcpy(result.fileId.data(), idInfo.FileId.Identifier, result.fileId.size());
+    const bool anyIdByte = std::any_of(result.fileId.begin(), result.fileId.end(), [](unsigned char byte) { return byte != 0; });
+    result.valid = result.volumeSerial != 0 && anyIdByte;
+    return result.valid ? result : FileIdentity{};
+}
+fs::path ResolveFileByIdentity(const FileIdentity& identity, bool expectDirectory, const fs::path& hintPath) {
+    if (!identity.valid) return {};
+    const HANDLE volume = OpenVolumeBySerial(identity.volumeSerial, hintPath);
+    if (volume == INVALID_HANDLE_VALUE) return {};
+    FILE_ID_DESCRIPTOR desc{};
+    desc.dwSize = sizeof(desc);
+    desc.Type = ExtendedFileIdType;
+    memcpy(desc.ExtendedFileId.Identifier, identity.fileId.data(), sizeof(desc.ExtendedFileId.Identifier));
+    const HANDLE target = OpenFileById(
+        volume,
+        &desc,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        FILE_FLAG_BACKUP_SEMANTICS);
+    CloseHandle(volume);
+    if (target == INVALID_HANDLE_VALUE) return {};
+
+    FILE_STANDARD_INFO stdInfo{};
+    const bool validMeta =
+        GetFileInformationByHandleEx(target, FileStandardInfo, &stdInfo, sizeof(stdInfo)) != FALSE &&
+        !stdInfo.DeletePending &&
+        stdInfo.NumberOfLinks > 0 &&
+        bool(stdInfo.Directory) == expectDirectory;
+    std::wstring finalPath;
+    if (validMeta) {
+        const DWORD length = GetFinalPathNameByHandleW(target, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (length > 0 && length <= MaxPathCharacters + 16) {
+            finalPath.resize(length);
+            const DWORD written = GetFinalPathNameByHandleW(target, finalPath.data(), length, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (written > 0 && written < length) finalPath.resize(written);
+            else finalPath.clear();
+        }
+    }
+    CloseHandle(target);
+    if (finalPath.empty()) return {};
+    finalPath = StripExtendedPathPrefix(std::move(finalPath));
+    if (finalPath.empty()) return {};
+    const fs::path candidate(finalPath);
+    if (IsInRecycleBin(candidate)) return {};
+    try {
+        if (expectDirectory) {
+            const auto normalized = NormalizeFolderPath(candidate);
+            const DWORD attrs = GetFileAttributesW(normalized.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                return {};
+            return normalized;
+        }
+        const auto normalized = NormalizeWallpaperPath(candidate);
+        return IsFile(normalized) ? normalized : fs::path{};
+    } catch (const Failure&) {
+        return {};
+    }
 }
 fs::path DefaultDataDirectory() {
     PWSTR folder{};
@@ -235,6 +438,23 @@ Settings Settings::Load(const fs::path& directory) {
             else existing->preferences = preferences;
         } catch (const Failure&) {}
     }
+    const UINT fileIdCount = std::min(ReadIniUint(entries, L"fileids", L"count"), static_cast<UINT>(MaxFileIds));
+    value.fileIds.reserve(fileIdCount);
+    for (UINT i = 0; i < fileIdCount; ++i) {
+        try {
+            const auto section = L"fileid" + std::to_wstring(i);
+            const bool isDirectory = ReadIni(entries, section, L"directory") == L"1";
+            const auto rawPath = ReadIni(entries, section, L"path");
+            const auto normalized = isDirectory ? NormalizeFolderPath(rawPath) : NormalizeWallpaperPath(rawPath);
+            FileIdentity identity{};
+            if (!ParseHexUInt64(ReadIni(entries, section, L"volume"), identity.volumeSerial)) continue;
+            if (!ParseHexBytes16(ReadIni(entries, section, L"id"), identity.fileId)) continue;
+            const bool anyIdByte = std::any_of(identity.fileId.begin(), identity.fileId.end(), [](unsigned char byte) { return byte != 0; });
+            if (identity.volumeSerial == 0 || !anyIdByte) continue;
+            identity.valid = true;
+            value.SetIdentity(normalized, isDirectory, identity);
+        } catch (const Failure&) {}
+    }
     try { value.active = NormalizeWallpaperPath(value.active); } catch (const Failure&) { value.active.clear(); }
     const auto active = std::find_if(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, value.active); });
     if (active != value.videos.end()) {
@@ -296,6 +516,36 @@ void Settings::Save(const fs::path& directory) const {
             << L"\r\nVolume=" << std::clamp(option.preferences.volume, 0, 100)
             << L"\r\nFit=" << static_cast<int>(option.preferences.fit) << L"\r\n";
     }
+    const auto isTrackedIdentity = [&](const FileIdentityEntry& entry) {
+        if (!entry.identity.valid) return false;
+        if (entry.directory) {
+            return std::any_of(folders.begin(), folders.end(),
+                [&](const fs::path& folder) { return SameVideoPath(folder, entry.path); });
+        }
+        if (!active.empty() && SameVideoPath(active, entry.path)) return true;
+        if (std::any_of(videos.begin(), videos.end(), [&](const fs::path& v) { return SameVideoPath(v, entry.path); })) return true;
+        if (std::any_of(excluded.begin(), excluded.end(), [&](const fs::path& e) { return SameVideoPath(e, entry.path); })) return true;
+        return std::any_of(wallpaperOptions.begin(), wallpaperOptions.end(),
+            [&](const WallpaperOptions& opt) { return SameVideoPath(opt.path, entry.path); });
+    };
+    std::vector<const FileIdentityEntry*> savedIds;
+    savedIds.reserve(fileIds.size());
+    for (const auto& entry : fileIds) {
+        if (!isTrackedIdentity(entry)) continue;
+        if (std::any_of(savedIds.begin(), savedIds.end(), [&](const FileIdentityEntry* existing) {
+            return existing->directory == entry.directory && SameVideoPath(existing->path, entry.path);
+        })) continue;
+        savedIds.push_back(&entry);
+        if (savedIds.size() >= MaxFileIds) break;
+    }
+    output << L"[FileIds]\r\nCount=" << savedIds.size() << L"\r\n";
+    for (size_t i = 0; i < savedIds.size(); ++i) {
+        const auto& entry = *savedIds[i];
+        output << L"[FileId" << i << L"]\r\nDirectory=" << (entry.directory ? 1 : 0)
+            << L"\r\nPath=" << (entry.directory ? quoteFolder(entry.path) : quotePath(entry.path))
+            << L"\r\nVolume=" << FormatHexUInt64(entry.identity.volumeSerial)
+            << L"\r\nId=" << FormatHexBytes16(entry.identity.fileId) << L"\r\n";
+    }
     const auto data = output.str();
     WriteDataFile(directory / L"settings.ini", directory / L"settings.pending.ini",
         {reinterpret_cast<const char*>(data.data()), data.size() * sizeof(wchar_t)});
@@ -304,6 +554,10 @@ WallpaperPreferences Settings::PreferencesFor(const fs::path& path) const {
     const auto entry = std::find_if(wallpaperOptions.begin(), wallpaperOptions.end(),
         [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
     return entry == wallpaperOptions.end() ? WallpaperPreferences{mute, volume, fit} : entry->preferences;
+}
+bool Settings::HasPreferences(const fs::path& path) const {
+    return std::any_of(wallpaperOptions.begin(), wallpaperOptions.end(),
+        [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
 }
 WallpaperPreferences Settings::PreferencesAt(size_t index) const {
     if (index >= videos.size()) return {mute, volume, fit};
@@ -326,6 +580,38 @@ void Settings::SetPreferences(const fs::path& path, WallpaperPreferences prefere
 }
 void Settings::ForgetPreferences(const fs::path& path) {
     std::erase_if(wallpaperOptions, [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
+}
+FileIdentity Settings::IdentityFor(const fs::path& path, bool directory) const {
+    const auto entry = std::find_if(fileIds.begin(), fileIds.end(),
+        [&](const FileIdentityEntry& item) { return item.directory == directory && SameVideoPath(item.path, path); });
+    return entry == fileIds.end() ? FileIdentity{} : entry->identity;
+}
+bool Settings::SetIdentity(const fs::path& path, bool directory, const FileIdentity& identity) {
+    if (!identity.valid) return false;
+    const auto normalized = directory ? NormalizeFolderPath(path) : NormalizeWallpaperPath(path);
+    const auto entry = std::find_if(fileIds.begin(), fileIds.end(),
+        [&](const FileIdentityEntry& item) { return item.directory == directory && SameVideoPath(item.path, normalized); });
+    if (entry == fileIds.end()) {
+        if (fileIds.size() >= MaxFileIds) return false;
+        fileIds.push_back({normalized, directory, identity});
+        return true;
+    }
+    if (entry->identity == identity && entry->path == normalized) return false;
+    entry->path = normalized;
+    entry->identity = identity;
+    return true;
+}
+bool Settings::ForgetIdentity(const fs::path& path, bool directory) {
+    const auto removed = std::erase_if(fileIds,
+        [&](const FileIdentityEntry& item) { return item.directory == directory && SameVideoPath(item.path, path); });
+    return removed > 0;
+}
+bool Settings::RenameIdentity(const fs::path& oldPath, const fs::path& newPath, bool directory) {
+    const auto identity = IdentityFor(oldPath, directory);
+    if (!identity.valid) return false;
+    bool changed = ForgetIdentity(oldPath, directory);
+    if (SetIdentity(newPath, directory, identity)) changed = true;
+    return changed;
 }
 StartupState ReadStartupState(const wchar_t* runKey) {
     wchar_t stackBuffer[MAX_PATH * 2]{};

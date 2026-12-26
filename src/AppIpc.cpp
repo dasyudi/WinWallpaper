@@ -131,11 +131,28 @@ bool App::ReceiveCommand(const std::wstring& text) {
     case CommandKind::RemoveFolder:
         RemoveFolder(argument()); break;
     case CommandKind::Rescan:
-        RebuildLibrary(); break;
+        ReconcileLibrary(true); break;
     case CommandKind::Apply: {
         const auto path = NormalizeWallpaperPath(argument());
-        const auto found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
-        if (found == resolvedVideos_.end()) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
+        const bool wasInLibrary = InLibrary(path);
+        auto found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        if (found == resolvedVideos_.end() || !IsFile(*found)) {
+            const auto id = settings_.IdentityFor(path, false);
+            ReconcileLibrary(true);
+            fs::path target = path;
+            if (id.valid) {
+                const auto mapped = std::find_if(settings_.fileIds.begin(), settings_.fileIds.end(),
+                    [&](const FileIdentityEntry& entry) { return !entry.directory && entry.identity == id; });
+                if (mapped != settings_.fileIds.end()) target = mapped->path;
+            }
+            found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+            if (found == resolvedVideos_.end()) {
+                if (!wasInLibrary) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
+                ShowFailure(Failure(L"找不到原壁纸文件，已刷新壁纸库。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)), true);
+                accepted = false;
+                break;
+            }
+        }
         accepted = Apply(*found); break;
     }
     case CommandKind::Remove: {
@@ -151,6 +168,10 @@ bool App::ReceiveCommand(const std::wstring& text) {
         if (underFolder && std::none_of(next.excluded.begin(), next.excluded.end(),
             [&](const fs::path& entry) { return SameVideoPath(entry, path); })) {
             next.excluded.push_back(path);
+            if (const auto id = ReadFileIdentity(path, false); id.valid)
+                next.SetIdentity(path, false, id);
+        } else if (!underFolder) {
+            next.ForgetIdentity(path, false);
         }
         next.ForgetPreferences(path);
         next.Save(dataDirectory_);
@@ -254,6 +275,8 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     auto next = settings_;
     const auto previous = settings_.PreferencesFor(normalized);
     next.SetPreferences(normalized, preferences, false);
+    if (const auto id = ReadFileIdentity(normalized, false); id.valid)
+        next.SetIdentity(normalized, false, id);
     // Persist before mutating the live player so save failures never alter playback state.
     next.Save(dataDirectory_);
     settings_ = std::move(next);
@@ -285,6 +308,10 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
     auto next = settings_;
     fs::path playbackReplacement, failedReplacement;
     bool replacingActive = false;
+    const auto isUnderAnyFolder = [&](const fs::path& file) {
+        return std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(file, folder); });
+    };
     for (const auto& [oldPath, newPath] : paths) {
         const auto original = NormalizeWallpaperPath(oldPath);
         const auto replacement = NormalizeWallpaperPath(newPath);
@@ -294,7 +321,9 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
             throw Failure(L"批量修复需要与原文件同名。", E_INVALIDARG);
         const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
             [&](const fs::path& video) { return SameVideoPath(video, original); });
-        if (entry == next.videos.end())
+        const bool standalone = entry != next.videos.end();
+        const bool folderOwned = !standalone && !batch && InLibrary(original);
+        if (!standalone && !folderOwned)
             throw Failure(batch ? L"原壁纸已从壁纸库移除，请重新扫描。" : L"原壁纸已从壁纸库移除。", E_INVALIDARG);
         if (IsFile(original))
             throw Failure(batch ? L"原壁纸文件已可用，请重新扫描。" : L"原壁纸文件已可用，请直接应用。", E_INVALIDARG);
@@ -304,13 +333,39 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
             ShowFailure(error, false, original);
             return false;
         }
-        const bool alreadyInLibrary = std::any_of(next.videos.begin(), next.videos.end(),
+        const bool inStandalone = std::any_of(next.videos.begin(), next.videos.end(),
             [&](const fs::path& video) { return SameVideoPath(video, replacement); });
+        const bool underFolder = isUnderAnyFolder(replacement);
+        const bool alreadyInLibrary = inStandalone || (underFolder && InLibrary(replacement));
         if (alreadyInLibrary && batch) throw Failure(L"目标文件已在壁纸库中，请重新扫描。", E_INVALIDARG);
+        const bool hasPreferences = next.HasPreferences(original);
         const auto preferences = next.PreferencesFor(original);
-        if (alreadyInLibrary) next.videos.erase(entry);
-        else { *entry = replacement; next.SetPreferences(replacement, preferences); }
+        if (standalone) {
+            if (alreadyInLibrary) {
+                next.videos.erase(entry);
+            } else if (underFolder) {
+                next.videos.erase(entry);
+                std::erase_if(next.excluded, [&](const fs::path& item) { return SameVideoPath(item, replacement); });
+                if (hasPreferences && !next.HasPreferences(replacement))
+                    next.SetPreferences(replacement, preferences, false);
+            } else {
+                *entry = replacement;
+                next.SetPreferences(replacement, preferences);
+            }
+        } else {
+            if (underFolder) {
+                std::erase_if(next.excluded, [&](const fs::path& item) { return SameVideoPath(item, replacement); });
+                if (hasPreferences && !next.HasPreferences(replacement))
+                    next.SetPreferences(replacement, preferences, false);
+            } else if (!alreadyInLibrary) {
+                next.videos.push_back(replacement);
+                next.SetPreferences(replacement, hasPreferences ? preferences : WallpaperPreferences{}, false);
+            }
+        }
         next.ForgetPreferences(original);
+        next.ForgetIdentity(original, false);
+        if (const auto id = ReadFileIdentity(replacement, false); id.valid)
+            next.SetIdentity(replacement, false, id);
         if (SameVideoPath(PlaybackPath(), original)) playbackReplacement = replacement;
         if (SameVideoPath(failedVideo_, original)) failedReplacement = replacement;
         if (SameVideoPath(next.active, original)) {

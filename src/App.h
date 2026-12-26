@@ -55,6 +55,7 @@ private:
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
     void RegisterClasses();
     void RebuildLibrary();
+    void ReconcileLibrary(bool persistChanges = true, bool ignoreSaveFailure = false);
     bool InLibrary(const fs::path& path) const;
     void Import(const std::vector<fs::path>& paths);
     void AddFolders(const std::vector<fs::path>& folders);

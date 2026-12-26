@@ -41,7 +41,9 @@ public sealed partial class MainWindow : Window
     private readonly bool isTest;
     private CoreState state = new();
     private bool updating, refreshing, closing, pausedByMinimize, draggingVolume, coreDisconnected;
-    private bool showingCoreError, errorVideoMissing, initialRescanAttempted;
+    private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning;
+    private DateTimeOffset lastAutoRescanAt = DateTimeOffset.MinValue;
+    private static readonly TimeSpan AutoRescanCooldown = TimeSpan.FromSeconds(2);
     private string pendingVolumePath = "";
     private int pendingVolumeValue = 100;
     private string errorVideo = "", dismissedErrorMessage = "";
@@ -101,9 +103,10 @@ public sealed partial class MainWindow : Window
             else
             {
                 await RefreshAsync();
-                if (!closing && !initialRescanAttempted && state.Folders.Length > 0)
+                if (!closing && !initialRescanAttempted && (state.Folders.Length > 0 || state.StandaloneFiles.Length > 0))
                 {
                     initialRescanAttempted = true;
+                    lastAutoRescanAt = DateTimeOffset.UtcNow;
                     try { ApplyState(await core.SendAsync("rescan")); }
                     catch (Exception) { /* Keep loaded state if initial rescan fails. */ }
                 }
@@ -164,7 +167,38 @@ public sealed partial class MainWindow : Window
         if (closing || isTest || args.WindowActivationState == WindowActivationState.Deactivated) return;
         var wasPaused = pausedByMinimize;
         SyncPollingTimer();
-        if ((wasPaused || state.PendingVideo.Length > 0) && !coreDisconnected) _ = RefreshAsync();
+        if (!coreDisconnected)
+        {
+            if (wasPaused || state.PendingVideo.Length > 0) _ = RefreshAsync();
+            if ((state.Folders.Length > 0 || state.StandaloneFiles.Length > 0) &&
+                DateTimeOffset.UtcNow - lastAutoRescanAt >= AutoRescanCooldown)
+                _ = AutoRescanAsync();
+        }
+    }
+
+    private async Task AutoRescanAsync()
+    {
+        if (autoRescanning || repairingPaths || closing || isTest || coreDisconnected) return;
+        autoRescanning = true;
+        lastAutoRescanAt = DateTimeOffset.UtcNow;
+        try
+        {
+            var next = await core.SendAsync("rescan");
+            if (closing) return;
+            ApplyState(next);
+            RefreshRecoveredThumbnails();
+        }
+        catch (Exception) { /* Background activation refresh is best-effort. */ }
+        finally { autoRescanning = false; }
+    }
+
+    private void RefreshRecoveredThumbnails()
+    {
+        foreach (var item in library)
+        {
+            if (item.IsMissing && File.Exists(item.Path))
+                _ = LoadItemThumbnailAsync(item, force: true);
+        }
     }
 
     private void UpdateCaptionColors()
@@ -258,7 +292,8 @@ public sealed partial class MainWindow : Window
             if (libraryChanged) UpdateLibraryView();
             else UpdateApplyButton();
             UpdateSourcesView(next);
-            RepairPathsButton.IsEnabled = !repairingPaths && (next.StandaloneFiles.Length > 0 || next.Videos.Length > 0);
+            RepairPathsButton.IsEnabled = !repairingPaths &&
+                (next.StandaloneFiles.Length > 0 || next.Videos.Length > 0 || next.Folders.Length > 0);
             if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
                 thumbnailPath = displayedWallpaper;
@@ -703,6 +738,72 @@ public sealed partial class MainWindow : Window
 
     private async Task RelocateWallpaperAsync(string path)
     {
+        var wasMissingError = errorVideoMissing && string.Equals(errorVideo, path, StringComparison.OrdinalIgnoreCase);
+        var beforeVideos = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            lastAutoRescanAt = DateTimeOffset.UtcNow;
+            var refreshed = await core.SendAsync("rescan");
+            if (closing) return;
+            ApplyState(refreshed);
+            RefreshRecoveredThumbnails();
+        }
+        catch (CoreCommandException error)
+        {
+            if (closing) return;
+            ApplyState(error.State);
+            ShowCoreError(error.State, error.Message);
+            return;
+        }
+        catch (Exception error)
+        {
+            if (closing) return;
+            ShowError(error.Message);
+            return;
+        }
+
+        var existingItem = FindItem(path);
+        if (existingItem is not null && File.Exists(path))
+        {
+            _ = LoadItemThumbnailAsync(existingItem, force: true);
+            if (wasMissingError) await SendAsync("apply", path);
+            else ShowImportMessage("已刷新壁纸路径", $"「{existingItem.Name}」已恢复可用。", InfoBarSeverity.Success, autoClose: true);
+            return;
+        }
+
+        if (existingItem is null)
+        {
+            if (wasMissingError && state.Error.Length == 0)
+            {
+                ErrorBar.IsOpen = false;
+                UpdateNotificationHost();
+            }
+            var sameKindAdded = state.Videos
+                .Where(candidate => !beforeVideos.Contains(candidate) &&
+                    VideoItem.IsImagePath(candidate) == VideoItem.IsImagePath(path))
+                .ToArray();
+            if (sameKindAdded.Length == 1)
+            {
+                var target = sameKindAdded[0];
+                if (wasMissingError)
+                {
+                    await SendAsync("apply", target);
+                    if (!closing && state.Error.Length == 0)
+                        ShowImportMessage("已刷新并自动定位新路径", Path.GetFileName(target), InfoBarSeverity.Success, autoClose: true);
+                }
+                else
+                {
+                    ScrollToWallpaper(target);
+                    ShowImportMessage("已刷新并自动定位新路径", Path.GetFileName(target), InfoBarSeverity.Success, autoClose: true);
+                }
+            }
+            else
+            {
+                ShowImportMessage("已刷新壁纸库", "原路径已失效并已同步最新列表。", InfoBarSeverity.Informational, autoClose: true);
+            }
+            return;
+        }
+
         var replacement = await CreateWallpaperPicker(path).PickSingleFileAsync();
         if (!closing && replacement is not null)
         {
@@ -792,13 +893,21 @@ public sealed partial class MainWindow : Window
         RescanSourcesButton.IsEnabled = false;
         try
         {
-            var before = state.Videos.Length;
+            var beforeVideos = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var beforeFolders = state.Folders.Select(folder => folder.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            lastAutoRescanAt = DateTimeOffset.UtcNow;
             await SendAsync("rescan");
             if (!closing)
             {
-                var diff = state.Videos.Length - before;
-                ShowImportMessage(diff > 0 ? $"已重新扫描，新增 {diff} 个壁纸" : "已重新扫描壁纸来源",
-                    "", InfoBarSeverity.Success, autoClose: true);
+                RefreshRecoveredThumbnails();
+                var added = state.Videos.Count(path => !beforeVideos.Contains(path));
+                var removed = beforeVideos.Count(path => !state.Videos.Contains(path, StringComparer.OrdinalIgnoreCase));
+                var foldersChanged = state.Folders.Any(folder => !beforeFolders.Contains(folder.Path));
+                var title = added > 0 && removed > 0 ? $"已重新扫描，更新 {added} 个壁纸路径" :
+                    added > 0 ? $"已重新扫描，新增 {added} 个壁纸" :
+                    removed > 0 || foldersChanged ? "已重新扫描，已同步最新壁纸路径" :
+                    "已重新扫描壁纸来源";
+                ShowImportMessage(title, "", InfoBarSeverity.Success, autoClose: true);
             }
         }
         finally { if (!closing) RescanSourcesButton.IsEnabled = true; }

@@ -1015,6 +1015,146 @@ int RunSettingsTest(const fs::path& directory) {
         app.ReceiveCommand(L"remove-folder\n" + folderA.wstring());
         Expect(app.settings_.folders.size() == 1 && !app.InLibrary(folderImg) && !app.InLibrary(folderVid),
             "removing a folder removes its discovered entries from the library");
+
+        // NTFS File ID tracking, folder-boundary rules, and linked bug regressions.
+        Expect(IsInRecycleBin(L"C:\\$Recycle.Bin\\S-1-5-21-123\\$R1234.mp4") &&
+            IsInRecycleBin(L"D:\\RECYCLER\\old.png") &&
+            !IsInRecycleBin(L"D:\\Wallpapers\\normal.mp4"),
+            "recycle bin path filter rejects recycled paths while allowing normal paths");
+        const auto idStandaloneOld = data / L"standalone-old.bmp";
+        const auto idStandaloneRenamed = data / L"standalone-renamed.bmp";
+        const auto idStandaloneMovedDir = data / L"moved-standalone";
+        const auto idStandaloneMoved = idStandaloneMovedDir / L"standalone-moved.bmp";
+        fs::create_directories(idStandaloneMovedDir);
+        fs::copy_file(image, idStandaloneOld, fs::copy_options::overwrite_existing);
+        app.Import({idStandaloneOld});
+        app.ReceiveCommand(L"video-fit\n" + idStandaloneOld.wstring() + L"\n2");
+        app.settings_.active = idStandaloneOld;
+        app.Save();
+        const auto savedStandaloneId = Settings::Load(data).IdentityFor(idStandaloneOld, false);
+        Expect(savedStandaloneId.valid, "standalone import persists its NTFS File ID");
+        fs::rename(idStandaloneOld, idStandaloneRenamed);
+        app.ReceiveCommand(L"rescan");
+        Expect(app.InLibrary(idStandaloneRenamed) && !app.InLibrary(idStandaloneOld) &&
+            app.settings_.PreferencesFor(idStandaloneRenamed).fit == FitMode::Stretch &&
+            SameVideoPath(app.settings_.active, idStandaloneRenamed) &&
+            !app.settings_.HasPreferences(idStandaloneOld),
+            "renaming a standalone wallpaper auto-follows via NTFS File ID and preserves preferences and active state");
+        fs::rename(idStandaloneRenamed, idStandaloneMoved);
+        {
+            App offlineReload(Options{.testSession = true, .dataDirectory = data});
+            Expect(offlineReload.InLibrary(idStandaloneMoved) && !offlineReload.InLibrary(idStandaloneRenamed) &&
+                offlineReload.settings_.PreferencesFor(idStandaloneMoved).fit == FitMode::Stretch &&
+                SameVideoPath(offlineReload.settings_.active, idStandaloneMoved),
+                "moving a standalone wallpaper to another folder on the same volume auto-follows offline on reload");
+        }
+        app.ReceiveCommand(L"rescan");
+        Expect(app.InLibrary(idStandaloneMoved) && SameVideoPath(app.settings_.active, idStandaloneMoved),
+            "live core rescan matches offline standalone move");
+        const auto deletedId = app.settings_.IdentityFor(idStandaloneMoved, false);
+        app.ReceiveCommand(L"remove\n" + idStandaloneMoved.wstring());
+        fs::remove(idStandaloneMoved);
+        Expect(ResolveFileByIdentity(deletedId, false, idStandaloneMoved).empty(),
+            "deleting a file prevents File ID resolution from returning a stale path");
+
+        const auto trackFolder = data / L"track-folder";
+        const auto trackSub = trackFolder / L"sub";
+        const auto trackOutside = data / L"outside-folder";
+        fs::create_directories(trackSub);
+        fs::create_directories(trackOutside);
+        const auto trackFileOld = trackFolder / L"inside-old.bmp";
+        const auto trackFileRenamed = trackSub / L"inside-renamed.bmp";
+        const auto trackFileEscaped = trackOutside / L"escaped.bmp";
+        fs::copy_file(image, trackFileOld, fs::copy_options::overwrite_existing);
+        Expect(app.ReceiveCommand(L"add-folders\n" + trackFolder.wstring()), "adding tracked folder succeeds");
+        app.ReceiveCommand(L"video-fit\n" + trackFileOld.wstring() + L"\n1");
+        app.settings_.active = trackFileOld;
+        app.Save();
+        Expect(Settings::Load(data).IdentityFor(trackFolder, true).valid &&
+            Settings::Load(data).IdentityFor(trackFileOld, false).valid,
+            "folder source and customized folder wallpaper persist their NTFS File IDs");
+        fs::rename(trackFileOld, trackFileRenamed);
+        app.ReceiveCommand(L"rescan");
+        Expect(app.InLibrary(trackFileRenamed) && !app.InLibrary(trackFileOld) &&
+            app.settings_.PreferencesFor(trackFileRenamed).fit == FitMode::Fit &&
+            SameVideoPath(app.settings_.active, trackFileRenamed) &&
+            !app.settings_.HasPreferences(trackFileOld),
+            "renaming a wallpaper inside a watched folder preserves preferences, active state, and cleans stale options");
+        fs::rename(trackFileRenamed, trackFileEscaped);
+        app.ReceiveCommand(L"rescan");
+        Expect(!app.InLibrary(trackFileEscaped) && !app.InLibrary(trackFileRenamed) &&
+            app.settings_.active.empty() && !app.settings_.HasPreferences(trackFileRenamed),
+            "moving a folder wallpaper outside watched folders does not follow, clears active safely, and prunes orphaned options");
+
+        const auto trackFile2Old = trackFolder / L"folder-pic2.bmp";
+        fs::copy_file(image, trackFile2Old, fs::copy_options::overwrite_existing);
+        app.ReceiveCommand(L"rescan");
+        app.ReceiveCommand(L"video-fit\n" + trackFile2Old.wstring() + L"\n2");
+        app.settings_.active = trackFile2Old;
+        app.Save();
+        const auto trackFolderRenamed = data / L"track-folder-renamed";
+        fs::rename(trackFolder, trackFolderRenamed);
+        const auto trackFile2Moved = trackFolderRenamed / L"folder-pic2-renamed.bmp";
+        fs::rename(trackFolderRenamed / L"folder-pic2.bmp", trackFile2Moved);
+        app.ReceiveCommand(L"rescan");
+        Expect(std::any_of(app.settings_.folders.begin(), app.settings_.folders.end(),
+            [&](const fs::path& f) { return SameVideoPath(f, trackFolderRenamed); }) &&
+            std::none_of(app.settings_.folders.begin(), app.settings_.folders.end(),
+                [&](const fs::path& f) { return SameVideoPath(f, trackFolder); }) &&
+            app.InLibrary(trackFile2Moved) &&
+            app.settings_.PreferencesFor(trackFile2Moved).fit == FitMode::Stretch &&
+            SameVideoPath(app.settings_.active, trackFile2Moved),
+            "simultaneous folder rename and inner file rename auto-track via NTFS File IDs");
+
+        const auto folderMissing = trackFolderRenamed / L"manual-missing.bmp";
+        const auto folderReplacement = trackFolderRenamed / L"manual-replacement.bmp";
+        fs::copy_file(image, folderMissing, fs::copy_options::overwrite_existing);
+        app.ReceiveCommand(L"rescan");
+        app.ReceiveCommand(L"video-fit\n" + folderMissing.wstring() + L"\n1");
+        fs::remove(folderMissing);
+        fs::copy_file(image, folderReplacement, fs::copy_options::overwrite_existing);
+        Expect(app.Relocate(folderMissing, folderReplacement) &&
+            app.InLibrary(folderReplacement) && !app.InLibrary(folderMissing) &&
+            app.settings_.PreferencesFor(folderReplacement).fit == FitMode::Fit &&
+            !app.settings_.HasPreferences(folderMissing),
+            "manual relocate works for folder-owned wallpapers and transfers preferences");
+
+        // Standalone file moved into a watched folder is absorbed without duplicates.
+        const auto absorbSrc = data / L"absorb-standalone.bmp";
+        const auto absorbDst = trackFolderRenamed / L"absorbed-inside.bmp";
+        fs::copy_file(image, absorbSrc, fs::copy_options::overwrite_existing);
+        app.Import({absorbSrc});
+        app.ReceiveCommand(L"video-fit\n" + absorbSrc.wstring() + L"\n2");
+        fs::rename(absorbSrc, absorbDst);
+        app.ReceiveCommand(L"rescan");
+        Expect(app.InLibrary(absorbDst) && !app.InLibrary(absorbSrc) &&
+            std::none_of(app.settings_.videos.begin(), app.settings_.videos.end(),
+                [&](const fs::path& v) { return SameVideoPath(v, absorbSrc) || SameVideoPath(v, absorbDst); }) &&
+            app.settings_.PreferencesFor(absorbDst).fit == FitMode::Stretch,
+            "moving a standalone wallpaper into a watched folder absorbs it while preserving preferences");
+
+        // Excluded folder wallpaper renamed inside the folder remains excluded.
+        app.ReceiveCommand(L"remove\n" + absorbDst.wstring());
+        const auto absorbRenamed = trackFolderRenamed / L"absorbed-excluded-renamed.bmp";
+        fs::rename(absorbDst, absorbRenamed);
+        app.ReceiveCommand(L"rescan");
+        Expect(!app.InLibrary(absorbRenamed) &&
+            std::any_of(app.settings_.excluded.begin(), app.settings_.excluded.end(),
+                [&](const fs::path& e) { return SameVideoPath(e, absorbRenamed); }),
+            "renaming an excluded folder wallpaper keeps it excluded");
+
+        const auto offlineFolder = data / L"unplugged-folder";
+        const auto offlinePrefFile = offlineFolder / L"keep-pref.bmp";
+        app.settings_.folders.push_back(offlineFolder);
+        app.settings_.SetPreferences(offlinePrefFile, {true, 100, FitMode::Fit}, false);
+        app.Save();
+        app.ReceiveCommand(L"rescan");
+        Expect(app.settings_.HasPreferences(offlinePrefFile) &&
+            app.settings_.PreferencesFor(offlinePrefFile).fit == FitMode::Fit,
+            "unavailable folder sources preserve saved per-wallpaper preferences across rescans");
+        app.ReceiveCommand(L"remove-folder\n" + offlineFolder.wstring());
+        app.ReceiveCommand(L"remove-folder\n" + trackFolderRenamed.wstring());
+
         app.settings_.manualPaused = true;
         app.policy_.manual = true;
         app.pendingVideo_ = image;

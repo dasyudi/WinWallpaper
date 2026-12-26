@@ -133,14 +133,23 @@ public sealed partial class MainWindow
             Expect(ErrorBar.IsOpen && !state.ErrorVideoMissing && ErrorActionButton.Content as string == "查看文件信息",
                 "a bad video restores the original wallpaper and shows file information action");
             await LoadThumbnailsAsync();
-            File.Move(missing, relocated);
+            var autoRenamed = Path.Combine(options.DataDirectory, "auto-renamed.mp4");
+            File.Move(missing, autoRenamed);
             await SendAsync("apply", missing);
+            await AwaitState(value => value.Active == autoRenamed && value.PendingVideo.Length == 0);
+            Expect(!state.Videos.Contains(missing) && state.Videos.Contains(autoRenamed) && !ErrorBar.IsOpen,
+                "renaming a standalone wallpaper on NTFS auto-tracks and applies via File ID");
+            await SendAsync("apply", options.Video);
+            await AwaitState(value => value.Active == options.Video && value.PendingVideo.Length == 0);
+            File.Copy(autoRenamed, relocated, overwrite: true);
+            File.Delete(autoRenamed);
+            await SendAsync("apply", autoRenamed);
             ApplyState(await core.ReadAsync());
-            Expect(state.Active == options.Video && state.ErrorVideoMissing && state.ErrorVideo == missing && ErrorBar.IsOpen &&
+            Expect(state.Active == options.Video && state.ErrorVideoMissing && state.ErrorVideo == autoRenamed && ErrorBar.IsOpen &&
                 ErrorActionButton.Content as string == "重新定位", "a missing file shows relocation without disturbing playback");
-            await SendAsync("relocate", missing, relocated);
+            await SendAsync("relocate", autoRenamed, relocated);
             await AwaitState(value => value.Active == relocated && value.PendingVideo.Length == 0);
-            Expect(!state.Videos.Contains(missing) && state.Videos.Contains(relocated) && !ErrorBar.IsOpen,
+            Expect(!state.Videos.Contains(autoRenamed) && state.Videos.Contains(relocated) && !ErrorBar.IsOpen,
                 "relocation replaces the old library path and retries the requested video");
             await SendAsync("apply", options.Video);
             await AwaitState(value => value.Active == options.Video && value.PendingVideo.Length == 0);
