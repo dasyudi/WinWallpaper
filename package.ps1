@@ -1,4 +1,4 @@
-﻿param([string]$Version = '0.2.0-beta.1', [switch]$SkipBuild)
+﻿param([string]$Version = '0.2.0-beta.2', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw '版本格式应为 x.y.z 或 x.y.z-prerelease。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }

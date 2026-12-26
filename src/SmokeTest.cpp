@@ -425,7 +425,19 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
             !app.player_->HasVideoFrame() || app.player_->IsMuted() || !app.player_->IsPaused() ||
             IsWindowVisible(window.handle))
             throw Failure(L"新壁纸出帧后未正确替换原画面及恢复声音设置", E_FAIL);
-        report << "PASS a paused switch keeps the original in front until the new frame is ready and preserves pause\nRESULT PASS\n";
+        report << "PASS a paused switch keeps the original in front until the new frame is ready and preserves pause\n";
+
+        app.ReceiveCommand(L"resume");
+        if (!waitFor([&] { return !app.player_->IsPaused() && app.player_->Time() > 0.1; }, GetTickCount64() + 5000))
+            throw Failure(L"切换测试恢复播放失败", E_FAIL);
+        if (!app.ApplyWallpaper(first, &desktop) ||
+            !waitFor([&] { return SameVideoPath(app.settings_.active, first) && app.pendingVideo_.empty() &&
+                !app.HasRetainedWallpaper() && !app.player_->IsPaused(); }, GetTickCount64() + 5000))
+            throw Failure(L"播放中从有声视频切换到静音视频未完成提交", E_FAIL);
+        if (!app.ApplyWallpaper(candidate, &desktop) ||
+            !waitFor([&] { return committed() && !app.HasRetainedWallpaper() && !app.player_->IsPaused(); }, GetTickCount64() + 5000))
+            throw Failure(L"播放中从静音视频切换到有声视频未完成提交", E_FAIL);
+        report << "PASS live switches between muted and audio-enabled videos commit cleanly without stalling\nRESULT PASS\n";
         return 0;
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message) << ' ' << Utf8(Hex(error.code)) << "\nRESULT FAIL\n";

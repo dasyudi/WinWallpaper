@@ -4,7 +4,7 @@
     xmlns:local="using:Wallpaper.UI"
     Title="WinWallpaper">
     <Window.SystemBackdrop><MicaBackdrop /></Window.SystemBackdrop>
-    <Grid x:Name="Root" Background="Transparent" AllowDrop="True">
+    <Grid x:Name="Root" Background="Transparent" AllowDrop="True" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Modifiers="Control" Key="F" Invoked="SearchAccelerator_Invoked" />
             <KeyboardAccelerator Key="Escape" Invoked="EscapeAccelerator_Invoked" />

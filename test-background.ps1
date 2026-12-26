@@ -22,6 +22,10 @@ if (-not $images.SelectSingleNode('following::*[local-name()="GridView" and @*[l
 if ($markup.SelectSingleNode('//*[@*[local-name()="Name"]="MuteToggle" or @*[local-name()="Name"]="FitSelector"]')) {
     throw '画面适配和静音只能出现在单张壁纸设置中。'
 }
+$rootGrid = $markup.SelectSingleNode('//*[local-name()="Grid" and @*[local-name()="Name"]="Root"]')
+if (-not $rootGrid -or $rootGrid.GetAttribute('KeyboardAcceleratorPlacementMode') -ne 'Hidden') {
+    throw 'Root 必须设置 KeyboardAcceleratorPlacementMode="Hidden"，避免窗口空白处一直弹出 Ctrl+F 提示。'
+}
 $settingsProcess = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe') -ArgumentList @('--settings-test', ('"' + $reports + '"')) -PassThru -WindowStyle Hidden
 try {
     if (-not $settingsProcess.WaitForExit(15000)) { $settingsProcess.Kill(); $null = $settingsProcess.WaitForExit(5000); throw '单张壁纸设置测试超时。' }
@@ -40,6 +44,14 @@ try {
     if (Test-Path -LiteralPath $audioReport) { Get-Content -LiteralPath $audioReport -Encoding UTF8 }
     if ($audioProcess.ExitCode -ne 0) { throw '后台音频模块关闭测试失败。' }
 } finally { $audioProcess.Dispose() }
+$switchReport = Join-Path $reports 'paused-switch-test.txt'
+if (Test-Path -LiteralPath $switchReport) { Remove-Item -LiteralPath $switchReport -Force }
+$switchProcess = Start-Process -FilePath (Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe') -ArgumentList @('--paused-switch-test', ('"' + $audioVideo + '"'), ('"' + $reports + '"')) -PassThru -WindowStyle Hidden
+try {
+    if (-not $switchProcess.WaitForExit(30000)) { $switchProcess.Kill(); $null = $switchProcess.WaitForExit(5000); throw '后台切换测试超时。' }
+    if (Test-Path -LiteralPath $switchReport) { Get-Content -LiteralPath $switchReport -Encoding UTF8 }
+    if ($switchProcess.ExitCode -ne 0) { throw '后台切换测试失败。' }
+} finally { $switchProcess.Dispose() }
 & $dotnet test (Join-Path $PSScriptRoot 'tests\Wallpaper.Tests\Wallpaper.Tests.csproj') -c Release --results-directory $reports --logger 'trx;LogFileName=background-tests.trx' --verbosity minimal
 if ($LASTEXITCODE -ne 0) { throw '后台逻辑或便携依赖检查失败。' }
 $core = Join-Path $PSScriptRoot 'build\Release\WinWallpaper.Core.exe'

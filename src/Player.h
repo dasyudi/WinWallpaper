@@ -41,6 +41,8 @@ public:
     void Close();
     bool IsReady() const { return ready_; }
     bool HasVideoFrame() const { return videoFrameReady_; }
+    bool HasPlaybackValidated() const { return playbackValidated_; }
+    bool HasFirstFrameShown() const { return firstFrame_ == FirstFrame::Shown; }
     bool IsImage() const { return isImagePath_ || !imagePixels_.empty(); }
     bool IsPaused() const { return IsImage() ? paused_ : !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && (muted_ || engine_->GetMuted()); }

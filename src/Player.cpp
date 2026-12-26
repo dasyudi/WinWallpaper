@@ -830,12 +830,9 @@ bool Player::HandlePlaybackEvent(DWORD event) {
     if (firstFrame_ == FirstFrame::Stepping) {
         if (event != MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) return false;
         firstFrame_ = FirstFrame::Shown;
-        if (paused_) {
-            playbackValidated_ = true;
-            return true;
-        }
-        Check(engine_->Play(), L"恢复播放失败");
-        return false;
+        playbackValidated_ = true;
+        if (!paused_) Check(engine_->Play(), L"恢复播放失败");
+        return true;
     }
     if (event != MF_MEDIA_ENGINE_EVENT_PLAYING) return false;
     firstFrame_ = FirstFrame::Shown;
