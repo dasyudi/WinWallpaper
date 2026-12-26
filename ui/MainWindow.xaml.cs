@@ -8,8 +8,21 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.Graphics;
+using Windows.System;
 
 namespace Wallpaper.UI;
+
+internal sealed class SourceEntry
+{
+    public string Path { get; init; } = "";
+    public bool IsFolder { get; init; }
+    public bool IsAvailable { get; init; }
+    public string Glyph => IsFolder ? "\uE8B7" : VideoItem.IsImagePath(Path) ? "\uEB9F" : "\uE714";
+    public string KindLabel => IsFolder ? "文件夹" : VideoItem.IsImagePath(Path) ? "单个图片" : "单个视频";
+    public string Detail { get; init; } = "";
+    public string OpenButtonText => IsFolder ? "打开" : "打开所在位置";
+    public bool CanOpen => IsAvailable;
+}
 
 public sealed partial class MainWindow : Window
 {
@@ -17,49 +30,93 @@ public sealed partial class MainWindow : Window
     private readonly List<VideoItem> library = [];
     private readonly ObservableCollection<VideoItem> images = [];
     private readonly ObservableCollection<VideoItem> videos = [];
+    private readonly ObservableCollection<SourceEntry> imageSources = [];
+    private readonly ObservableCollection<SourceEntry> videoSources = [];
+    private readonly ObservableCollection<SourceEntry> emptyFolderSources = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer volumeCommitTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly DispatcherTimer importDismissTimer = new();
+    private readonly bool isTest;
     private CoreState state = new();
-    private bool updating, refreshing, closing, pausedByMinimize, draggingVolume;
-    private bool showingCoreError, errorVideoMissing;
+    private bool updating, refreshing, closing, pausedByMinimize, draggingVolume, coreDisconnected;
+    private bool showingCoreError, errorVideoMissing, initialRescanAttempted;
     private string pendingVolumePath = "";
     private int pendingVolumeValue = 100;
-    private string errorVideo = "";
+    private string errorVideo = "", dismissedErrorMessage = "";
+    private Action? importAction;
     private readonly ThumbnailWorkQueue thumbnailWork = new(2);
     private readonly CancellationTokenSource thumbnailLifetime = new();
     private readonly List<VideoItem> cachedThumbnails = [];
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800, MaxCachedThumbnails = 36;
+    private const int MinWindowWidth = 760, MinWindowHeight = 560;
     public string VersionLabel => CoreClient.ExpectedVersion;
 
     internal MainWindow(UiTestOptions? test = null)
     {
+        isTest = test is not null;
         InitializeComponent();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "WinWallpaper.ico"));
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Window_DragOver), handledEventsToo: true);
+        Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Window_DragLeave), handledEventsToo: true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Window_Drop), handledEventsToo: true);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
         Root.ActualThemeChanged += (_, _) => UpdateCaptionColors();
         UpdateCaptionColors();
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var scale = ShellHelpers.GetWindowScale(hwnd);
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min(DefaultWindowWidth, area.Width - 48);
-        var height = Math.Min(DefaultWindowHeight, area.Height - 48);
+        var margin = (int)Math.Round(48 * scale);
+        var width = Math.Min((int)Math.Round(DefaultWindowWidth * scale), Math.Max(480, area.Width - margin));
+        var height = Math.Min((int)Math.Round(DefaultWindowHeight * scale), Math.Max(360, area.Height - margin));
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
-        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.IsMaximizable = true;
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.IsMaximizable = true;
+            presenter.PreferredMinimumWidth = Math.Min((int)Math.Round(MinWindowWidth * scale), area.Width);
+            presenter.PreferredMinimumHeight = Math.Min((int)Math.Round(MinWindowHeight * scale), area.Height);
+        }
         AppWindow.Changed += Window_Changed;
         core = new CoreClient(test?.DataDirectory);
         ImagesGrid.ItemsSource = images;
         VideosGrid.ItemsSource = videos;
+        ImageSourcesList.ItemsSource = imageSources;
+        VideoSourcesList.ItemsSource = videoSources;
+        EmptyFoldersList.ItemsSource = emptyFolderSources;
         timer.Tick += async (_, _) => await RefreshAsync();
         volumeCommitTimer.Tick += async (_, _) => { volumeCommitTimer.Stop(); await CommitPendingVolumeAsync(); };
+        importDismissTimer.Tick += (_, _) =>
+        {
+            importDismissTimer.Stop();
+            if (!closing) { ImportBar.IsOpen = false; UpdateNotificationHost(); }
+        };
         if (test?.PackageOnly != true) Root.Loaded += async (_, _) =>
         {
             if (test is not null) { Title = "WinWallpaper · 界面测试"; await RunUiTestsAsync(test); }
-            else { await RefreshAsync(); if (!closing) timer.Start(); }
+            else
+            {
+                await RefreshAsync();
+                if (!closing && !initialRescanAttempted && state.Folders.Length > 0)
+                {
+                    initialRescanAttempted = true;
+                    try { ApplyState(await core.SendAsync("rescan")); }
+                    catch (Exception) { /* Keep loaded state if initial rescan fails. */ }
+                }
+                if (!closing && !coreDisconnected) timer.Start();
+            }
         };
-        Closed += (_, _) => { closing = true; pausedByMinimize = false; timer.Stop(); volumeCommitTimer.Stop(); thumbnailLifetime.Cancel(); Application.Current.Exit(); };
+        Closed += (_, _) =>
+        {
+            closing = true;
+            pausedByMinimize = false;
+            timer.Stop();
+            volumeCommitTimer.Stop();
+            importDismissTimer.Stop();
+            thumbnailLifetime.Cancel();
+            Application.Current.Exit();
+        };
     }
 
     private void Window_Changed(AppWindow sender, AppWindowChangedEventArgs args)
@@ -72,7 +129,7 @@ public sealed partial class MainWindow : Window
         else if (pausedByMinimize)
         {
             pausedByMinimize = false;
-            timer.Start();
+            if (!coreDisconnected) timer.Start();
             _ = RefreshAsync();
         }
     }
@@ -87,15 +144,38 @@ public sealed partial class MainWindow : Window
         AppWindow.TitleBar.ButtonInactiveForegroundColor = dark ? Microsoft.UI.Colors.DarkGray : Microsoft.UI.Colors.Gray;
         AppWindow.TitleBar.ButtonHoverForegroundColor = foreground;
         AppWindow.TitleBar.ButtonHoverBackgroundColor = dark ? Windows.UI.Color.FromArgb(32, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0);
+        AppWindow.TitleBar.ButtonPressedForegroundColor = foreground;
+        AppWindow.TitleBar.ButtonPressedBackgroundColor = dark ? Windows.UI.Color.FromArgb(48, 255, 255, 255) : Windows.UI.Color.FromArgb(36, 0, 0, 0);
     }
 
     private async Task RefreshAsync()
     {
         if (refreshing || closing) return;
         refreshing = true;
-        try { ApplyState(await core.ReadAsync()); }
-        catch (CoreDisconnectedException error) { timer.Stop(); ShowError(error.Message); }
-        catch (Exception error) { ShowError(error.Message); }
+        try
+        {
+            var next = await core.ReadAsync();
+            if (coreDisconnected)
+            {
+                coreDisconnected = false;
+                dismissedErrorMessage = "";
+                if (!showingCoreError && next.Error.Length == 0) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
+            }
+            ApplyState(next);
+        }
+        catch (CoreDisconnectedException error)
+        {
+            timer.Stop();
+            coreDisconnected = true;
+            if (error.Message != dismissedErrorMessage)
+                ShowError(error.Message, disconnected: true);
+        }
+        catch (Exception error)
+        {
+            coreDisconnected = true;
+            if (error.Message != dismissedErrorMessage)
+                ShowError(error.Message, disconnected: true);
+        }
         finally { refreshing = false; }
     }
 
@@ -116,6 +196,7 @@ public sealed partial class MainWindow : Window
             PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
             PauseButton.IsEnabled = next.Running && !displayingImage;
             StopButton.IsEnabled = next.Running;
+            CurrentMenuButton.IsEnabled = hasWallpaper;
             CurrentVolumePanel.Visibility = hasWallpaper && !displayingImage ? Visibility.Visible : Visibility.Collapsed;
             CurrentMuteButton.IsEnabled = next.Running && hasWallpaper && !displayingImage;
             CurrentVolumeSlider.IsEnabled = next.Running && hasWallpaper && !displayingImage;
@@ -130,16 +211,20 @@ public sealed partial class MainWindow : Window
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             StartupToggle.IsOn = next.Startup;
-            StartupUpdateButton.Visibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
+            var startupUpdateVisibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
+            StartupUpdateButton.Visibility = startupUpdateVisibility;
+            StartupUpdatePanel.Visibility = startupUpdateVisibility;
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
+                dismissedErrorMessage = "";
                 if (next.Error.Length > 0) ShowCoreError(next);
-                else if (showingCoreError) ErrorBar.IsOpen = false;
+                else if (showingCoreError) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
             }
             var libraryChanged = UpdateLibraryItems(next);
             if (libraryChanged) UpdateLibraryView();
             else UpdateApplyButton();
-            RepairPathsButton.IsEnabled = !repairingPaths && next.Videos.Length > 0;
+            UpdateSourcesView(next);
+            RepairPathsButton.IsEnabled = !repairingPaths && (next.StandaloneFiles.Length > 0 || next.Videos.Length > 0);
             if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
                 thumbnailPath = displayedWallpaper;
@@ -168,19 +253,95 @@ public sealed partial class MainWindow : Window
         var settings = next.VideoSettings;
         for (var index = 0; index < library.Count; ++index)
         {
-            library[index].SetPreferences(index < settings.Length ? settings[index] : new WallpaperPreferences());
-            library[index].SetActive(string.Equals(library[index].Path, next.Active, StringComparison.OrdinalIgnoreCase));
+            var item = library[index];
+            item.SetPreferences(index < settings.Length ? settings[index] : new WallpaperPreferences());
+            item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
+            var isPending = next.PendingVideo.Length > 0 &&
+                string.Equals(item.Path, next.PendingVideo, StringComparison.OrdinalIgnoreCase);
+            item.SetPending(isPending, next.ResourcesReleased);
         }
         return changed;
+    }
+
+    private void UpdateSourcesView(CoreState next)
+    {
+        var nextImageSources = new List<SourceEntry>();
+        var nextVideoSources = new List<SourceEntry>();
+        var nextEmptyFolders = new List<SourceEntry>();
+        foreach (var folder in next.Folders)
+        {
+            if (!folder.Available || (folder.ImageCount == 0 && folder.VideoCount == 0))
+            {
+                nextEmptyFolders.Add(new SourceEntry
+                {
+                    Path = folder.Path,
+                    IsFolder = true,
+                    IsAvailable = folder.Available,
+                    Detail = folder.Available ? "未发现图片或视频" : "目录不可用"
+                });
+                continue;
+            }
+            if (folder.ImageCount > 0)
+            {
+                nextImageSources.Add(new SourceEntry
+                {
+                    Path = folder.Path,
+                    IsFolder = true,
+                    IsAvailable = folder.Available,
+                    Detail = $"{folder.ImageCount} 张图片"
+                });
+            }
+            if (folder.VideoCount > 0)
+            {
+                nextVideoSources.Add(new SourceEntry
+                {
+                    Path = folder.Path,
+                    IsFolder = true,
+                    IsAvailable = folder.Available,
+                    Detail = $"{folder.VideoCount} 个视频"
+                });
+            }
+        }
+        foreach (var file in next.StandaloneFiles)
+        {
+            var entry = new SourceEntry
+            {
+                Path = file,
+                IsFolder = false,
+                IsAvailable = File.Exists(file),
+                Detail = File.Exists(file) ? Path.GetExtension(file).TrimStart('.').ToUpperInvariant() : "找不到原文件"
+            };
+            if (VideoItem.IsImagePath(file)) nextImageSources.Add(entry);
+            else nextVideoSources.Add(entry);
+        }
+        ReplaceCollection(imageSources, nextImageSources);
+        ReplaceCollection(videoSources, nextVideoSources);
+        ReplaceCollection(emptyFolderSources, nextEmptyFolders);
+        ImageSourceCount.Text = $"{imageSources.Count} 项";
+        VideoSourceCount.Text = $"{videoSources.Count} 项";
+        ImageSourcesEmptyState.Visibility = imageSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        VideoSourcesEmptyState.Visibility = videoSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyFoldersCard.Visibility = emptyFolderSources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        EmptyFolderCount.Text = $"{emptyFolderSources.Count} 项";
+    }
+
+    private static void ReplaceCollection<T>(ObservableCollection<T> target, List<T> source)
+    {
+        if (target.Count == source.Count && target.SequenceEqual(source)) return;
+        target.Clear();
+        foreach (var item in source) target.Add(item);
     }
 
     private void UpdateLibraryView()
     {
         var query = WallpaperSearch.Text.Trim();
+        int totalImages = 0, totalVideos = 0;
         var matchingImages = new List<VideoItem>();
         var matchingVideos = new List<VideoItem>();
         foreach (var item in library)
         {
+            if (item.IsImage) ++totalImages;
+            else ++totalVideos;
             if (item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase))
                 (item.IsImage ? matchingImages : matchingVideos).Add(item);
         }
@@ -188,9 +349,51 @@ public sealed partial class MainWindow : Window
             query.Length == 0 ? "尚未导入图片" : "没有匹配的图片");
         UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState, VideosRow,
             query.Length == 0 ? "尚未导入视频" : "没有匹配的视频");
-        ImageCount.Text = $"{images.Count} 张图片";
-        VideoCount.Text = $"{videos.Count} 个视频";
+        ImageCount.Text = query.Length == 0 ? $"{images.Count} 张图片" : $"{images.Count} / {totalImages} 张图片";
+        VideoCount.Text = query.Length == 0 ? $"{videos.Count} 个视频" : $"{videos.Count} / {totalVideos} 个视频";
+        UpdateSectionHeights();
         UpdateApplyButton();
+    }
+
+    private void LibrarySectionsGrid_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (!closing) UpdateSectionHeights();
+    }
+
+    private void UpdateSectionHeights()
+    {
+        var hasImages = images.Count > 0;
+        var hasVideos = videos.Count > 0;
+        if (!hasImages || !hasVideos)
+        {
+            ImagesRow.Height = hasImages ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            VideosRow.Height = hasVideos ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            return;
+        }
+        var width = LibrarySectionsGrid.ActualWidth;
+        var height = LibrarySectionsGrid.ActualHeight;
+        const double cardWidth = 254.0;
+        const double singleRowHeight = 256.0;
+        var columns = width > 0 ? Math.Max(1, (int)Math.Floor((width + 12) / cardWidth)) : 3;
+        var imageRows = (int)Math.Ceiling((double)images.Count / columns);
+        var videoRows = (int)Math.Ceiling((double)videos.Count / columns);
+        if (height >= 460)
+        {
+            if (imageRows == 1 && videoRows > 1)
+            {
+                ImagesRow.Height = new GridLength(Math.Min(singleRowHeight, height * 0.45));
+                VideosRow.Height = new GridLength(1, GridUnitType.Star);
+                return;
+            }
+            if (videoRows == 1 && imageRows > 1)
+            {
+                ImagesRow.Height = new GridLength(1, GridUnitType.Star);
+                VideosRow.Height = new GridLength(Math.Min(singleRowHeight, height * 0.45));
+                return;
+            }
+        }
+        ImagesRow.Height = new GridLength(Math.Clamp(imageRows, 1, 3), GridUnitType.Star);
+        VideosRow.Height = new GridLength(Math.Clamp(videoRows, 1, 3), GridUnitType.Star);
     }
 
     private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
@@ -237,13 +440,27 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void WallpaperSearch_TextChanged(object sender, TextChangedEventArgs args)
+    private void WallpaperSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (closing || ImagesGrid is null || VideosGrid is null) return;
         var wasUpdating = updating;
         updating = true;
         try { UpdateLibraryView(); }
         finally { updating = wasUpdating; }
+    }
+
+    private void SearchAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (PlaybackPage.Visibility == Visibility.Visible) Navigation.SelectedItem = Navigation.MenuItems[0];
+        WallpaperSearch.Focus(FocusState.Programmatic);
+        args.Handled = true;
+    }
+
+    private void EscapeAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (WallpaperSearch.Text.Length == 0) return;
+        WallpaperSearch.Text = "";
+        args.Handled = true;
     }
 
     private async Task LoadThumbnailsAsync()
@@ -326,6 +543,7 @@ public sealed partial class MainWindow : Window
         var index = list.IndexOf(item);
         return index >= first && index <= last;
     }
+
     private async Task UpdateCurrentThumbnailAsync()
     {
         var path = thumbnailPath;
@@ -343,7 +561,12 @@ public sealed partial class MainWindow : Window
     private void ShowCoreError(CoreState next, string? message = null) =>
         ShowError(message ?? next.Error, next.ErrorVideo, next.ErrorVideoMissing, fromCore: true);
 
-    private void ShowError(string message, string video = "", bool missing = false, bool fromCore = false)
+    private void UpdateNotificationHost()
+    {
+        NotificationHost.Visibility = ErrorBar.IsOpen || ImportBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowError(string message, string video = "", bool missing = false, bool fromCore = false, bool disconnected = false)
     {
         if (closing) return;
         showingCoreError = fromCore;
@@ -351,9 +574,73 @@ public sealed partial class MainWindow : Window
         errorVideoMissing = missing;
         ErrorBar.Title = video.Length == 0 ? "" : Path.GetFileName(video);
         ErrorBar.Message = message;
-        ErrorActionButton.Visibility = video.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        ErrorActionButton.Content = missing ? "重新定位" : "查看文件信息";
+        if (disconnected)
+        {
+            ErrorActionButton.Visibility = Visibility.Visible;
+            ErrorActionButton.Content = "重启核心";
+        }
+        else if (video.Length > 0)
+        {
+            ErrorActionButton.Visibility = Visibility.Visible;
+            ErrorActionButton.Content = missing ? "重新定位" : "查看文件信息";
+        }
+        else
+        {
+            ErrorActionButton.Visibility = Visibility.Collapsed;
+        }
         ErrorBar.IsOpen = true;
+        UpdateNotificationHost();
+    }
+
+    private void ShowImportMessage(string title, string message, InfoBarSeverity severity,
+        bool autoClose, string? actionText = null, Action? action = null, int seconds = 5)
+    {
+        if (closing) return;
+        importDismissTimer.Stop();
+        ImportBar.Title = title;
+        ImportBar.Message = message;
+        ImportBar.Severity = severity;
+        importAction = action;
+        if (!string.IsNullOrEmpty(actionText) && action is not null)
+        {
+            ImportActionButton.Content = actionText;
+            ImportActionButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ImportActionButton.Visibility = Visibility.Collapsed;
+        }
+        ImportBar.IsOpen = true;
+        UpdateNotificationHost();
+        if (autoClose && !isTest)
+        {
+            importDismissTimer.Interval = TimeSpan.FromSeconds(seconds);
+            importDismissTimer.Start();
+        }
+    }
+
+    private void ErrorBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (args.Reason == InfoBarCloseReason.CloseButton && coreDisconnected)
+            dismissedErrorMessage = sender.Message;
+        UpdateNotificationHost();
+    }
+
+    private void ImportBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        importDismissTimer.Stop();
+        importAction = null;
+        UpdateNotificationHost();
+    }
+
+    private void ImportAction_Click(object sender, RoutedEventArgs args)
+    {
+        var action = importAction;
+        importAction = null;
+        importDismissTimer.Stop();
+        ImportBar.IsOpen = false;
+        UpdateNotificationHost();
+        action?.Invoke();
     }
 
     private FileOpenPicker CreateWallpaperPicker(string? replacing = null)
@@ -367,56 +654,73 @@ public sealed partial class MainWindow : Window
         return picker;
     }
 
+    private async Task RelocateWallpaperAsync(string path)
+    {
+        var replacement = await CreateWallpaperPicker(path).PickSingleFileAsync();
+        if (!closing && replacement is not null)
+        {
+            if (string.IsNullOrEmpty(replacement.Path)) ShowError("选定的文件不可用，请重新选择。", path, true);
+            else await SendAsync("relocate", path, replacement.Path);
+        }
+    }
+
+    private async Task ShowFileDetailsAsync(string video)
+    {
+        var details = $"路径：{video}\n文件格式：{Path.GetExtension(video).TrimStart('.').ToUpperInvariant()}";
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(video);
+            var basic = await file.GetBasicPropertiesAsync();
+            details += $"\n文件大小：{VideoItem.FormatFileSize(basic.Size)}";
+            if (VideoItem.IsImagePath(video))
+            {
+                var properties = await file.Properties.GetImagePropertiesAsync();
+                if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
+            }
+            else
+            {
+                var properties = await file.Properties.GetVideoPropertiesAsync();
+                if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
+                if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
+            }
+        }
+        catch (Exception) { /* The file may have unreadable metadata. */ }
+        if (closing) return;
+        await new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = Path.GetFileName(video),
+            Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            CloseButtonText = "关闭"
+        }.ShowAsync();
+    }
+
     private async void ErrorAction_Click(object sender, RoutedEventArgs args)
     {
+        if (coreDisconnected)
+        {
+            coreDisconnected = false;
+            dismissedErrorMessage = "";
+            ErrorBar.IsOpen = false;
+            UpdateNotificationHost();
+            core.ResetConnection();
+            await RefreshAsync();
+            if (!closing && !coreDisconnected && !pausedByMinimize) timer.Start();
+            return;
+        }
         var video = errorVideo;
         var missing = errorVideoMissing;
         ErrorActionButton.IsEnabled = false;
         try
         {
-            if (missing)
-            {
-                var replacement = await CreateWallpaperPicker(video).PickSingleFileAsync();
-                if (!closing && replacement is not null)
-                {
-                    if (string.IsNullOrEmpty(replacement.Path)) ShowError("选定的文件不可用，请重新选择。", video, missing);
-                    else await SendAsync("relocate", video, replacement.Path);
-                }
-            }
-            else
-            {
-                var details = $"路径：{video}\n文件格式：{Path.GetExtension(video).TrimStart('.').ToUpperInvariant()}";
-                try
-                {
-                    var file = await StorageFile.GetFileFromPathAsync(video);
-                    if (VideoItem.IsImagePath(video))
-                    {
-                        var properties = await file.Properties.GetImagePropertiesAsync();
-                        if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
-                    }
-                    else
-                    {
-                        var properties = await file.Properties.GetVideoPropertiesAsync();
-                        if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
-                        if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
-                    }
-                }
-                catch (Exception) { /* The file may have unreadable metadata. */ }
-                if (closing) return;
-                await new ContentDialog
-                {
-                    XamlRoot = Root.XamlRoot,
-                    Title = Path.GetFileName(video),
-                    Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
-                    CloseButtonText = "关闭"
-                }.ShowAsync();
-            }
+            if (missing) await RelocateWallpaperAsync(video);
+            else await ShowFileDetailsAsync(video);
         }
         catch (Exception error) { ShowError(error.Message, video, missing); }
         finally { ErrorActionButton.IsEnabled = true; }
     }
 
-    private async void Import_Click(object sender, RoutedEventArgs args)
+    private async void ImportFiles_Click(object sender, RoutedEventArgs args)
     {
         try
         {
@@ -425,16 +729,64 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error) { ShowError(error.Message); }
     }
+
+    private async void AddFolders_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var folders = ShellHelpers.PickFolders(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            if (!closing && folders.Length > 0) await AddFoldersAsync(folders);
+        }
+        catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private async void RescanSources_Click(object sender, RoutedEventArgs args)
+    {
+        RescanSourcesButton.IsEnabled = false;
+        try
+        {
+            var before = state.Videos.Length;
+            await SendAsync("rescan");
+            if (!closing)
+            {
+                var diff = state.Videos.Length - before;
+                ShowImportMessage(diff > 0 ? $"已重新扫描，新增 {diff} 个壁纸" : "已重新扫描壁纸来源",
+                    "", InfoBarSeverity.Success, autoClose: true);
+            }
+        }
+        finally { if (!closing) RescanSourcesButton.IsEnabled = true; }
+    }
+
+    private void OpenSource_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Tag: string path }) ShellHelpers.RevealInExplorer(path);
+    }
+
+    private async void RemoveSource_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { Tag: SourceEntry entry }) return;
+        if (entry.IsFolder) await SendAsync("remove-folder", entry.Path);
+        else if (FindItem(entry.Path) is { } item) await RemoveWallpaperAsync(item);
+        else await SendAsync("remove", entry.Path);
+    }
+
     private void Window_DragOver(object sender, DragEventArgs args)
     {
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
-        args.DragUIOverride.Caption = "导入壁纸";
+        args.DragUIOverride.Caption = "导入壁纸或文件夹";
+        DropOverlay.Visibility = Visibility.Visible;
         args.Handled = true;
+    }
+
+    private void Window_DragLeave(object sender, DragEventArgs args)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
     }
 
     private async void Window_Drop(object sender, DragEventArgs args)
     {
+        DropOverlay.Visibility = Visibility.Collapsed;
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.Handled = true;
         args.AcceptedOperation = DataPackageOperation.None;
@@ -444,7 +796,8 @@ public sealed partial class MainWindow : Window
         {
             selection = SelectImportPaths(await args.DataView.GetStorageItemsAsync());
             if (closing) return;
-            if (selection.Paths.Length > 0) args.AcceptedOperation = DataPackageOperation.Copy;
+            if (selection.Paths.Length > 0 || selection.FolderPaths.Length > 0)
+                args.AcceptedOperation = DataPackageOperation.Copy;
         }
         catch (Exception error)
         {
@@ -455,15 +808,22 @@ public sealed partial class MainWindow : Window
         await ImportAsync(selection);
     }
 
-    private sealed record ImportSelection(string[] Paths, int Folders, int Unsupported, int Unavailable, int OverLimit);
+    private sealed record ImportSelection(string[] Paths, string[] FolderPaths, int Unsupported, int Unavailable, int OverLimit);
 
     private static ImportSelection SelectImportPaths(IEnumerable<IStorageItem> items)
     {
         var paths = new List<string>();
-        int folders = 0, unsupported = 0, unavailable = 0, overLimit = 0;
+        var folders = new List<string>();
+        int unsupported = 0, unavailable = 0, overLimit = 0;
         foreach (var item in items)
         {
-            if (item.IsOfType(StorageItemTypes.Folder)) ++folders;
+            if (item.IsOfType(StorageItemTypes.Folder))
+            {
+                if (string.IsNullOrEmpty(item.Path) || !Path.IsPathFullyQualified(item.Path) ||
+                    item.Path.Length > 32767 || item.Path.Any(char.IsControl)) ++unavailable;
+                else if (folders.Count == CoreClient.MaxFolders) ++overLimit;
+                else folders.Add(item.Path);
+            }
             else if (item is not StorageFile file ||
                 (!VideoItem.IsImagePath(file.Name) && !VideoExtensions.Contains(file.FileType, StringComparer.OrdinalIgnoreCase))) ++unsupported;
             else if (string.IsNullOrEmpty(file.Path) || !Path.IsPathFullyQualified(file.Path) || file.Path.Length > 32767 ||
@@ -471,21 +831,19 @@ public sealed partial class MainWindow : Window
             else if (paths.Count == CoreClient.MaxVideos) ++overLimit;
             else paths.Add(file.Path);
         }
-        return new(paths.ToArray(), folders, unsupported, unavailable, overLimit);
+        return new(paths.ToArray(), folders.ToArray(), unsupported, unavailable, overLimit);
     }
 
-    private async Task ImportAsync(ImportSelection selection)
+    private async Task AddFoldersAsync(string[] folders)
     {
         try
         {
-            var report = new ImportReport();
-            if (selection.Paths.Length > 0)
-            {
-                var next = await core.SendAsync("import", selection.Paths);
-                ApplyState(next);
-                report = next.Import;
-            }
+            var before = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var next = await core.SendAsync("add-folders", folders);
+            ApplyState(next);
             if (closing) return;
+            var report = next.Import;
+            var addedPaths = next.Videos.Where(path => !before.Contains(path)).ToArray();
             var reasons = new List<string>();
             var skipped = 0;
             void AddReason(string label, int count)
@@ -494,16 +852,121 @@ public sealed partial class MainWindow : Window
                 skipped += count;
                 reasons.Add($"{label} {count} 个");
             }
-            AddReason("文件夹", selection.Folders);
-            AddReason("格式不支持或路径无效", selection.Unsupported + report.Invalid);
-            AddReason("文件不可用", selection.Unavailable + report.Unavailable);
-            AddReason("已在壁纸库中", report.Duplicate);
-            AddReason("壁纸库已满", report.Full);
-            AddReason("超过单批 100 个文件的上限", selection.OverLimit);
-            ImportBar.Title = skipped == 0 ? $"已导入 {report.Added} 个文件" : $"已导入 {report.Added} 个，跳过 {skipped} 个";
-            ImportBar.Message = string.Join("，", reasons);
-            ImportBar.Severity = skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            ImportBar.IsOpen = true;
+            AddReason("不可用", report.Unavailable);
+            AddReason("路径无效", report.Invalid);
+            AddReason("已在来源中", report.Duplicate);
+            AddReason("文件夹数量已满", report.Full);
+            var title = skipped == 0 ? $"已添加 {report.FoldersAdded} 个文件夹，识别 {report.Added} 个壁纸" :
+                $"已添加 {report.FoldersAdded} 个文件夹（识别 {report.Added} 个壁纸），跳过 {skipped} 个";
+            var onSettings = PlaybackPage.Visibility == Visibility.Visible;
+            ShowImportMessage(title, string.Join("，", reasons),
+                skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                autoClose: skipped == 0 && !onSettings,
+                actionText: onSettings && addedPaths.Length > 0 ? "查看壁纸" : null,
+                action: onSettings && addedPaths.Length > 0 ? () => Navigation.SelectedItem = Navigation.MenuItems[0] : null);
+            if (!onSettings && addedPaths.Length > 0) ScrollToWallpaper(addedPaths[0]);
+        }
+        catch (CoreCommandException error) { ApplyState(error.State); ShowCoreError(error.State, error.Message); }
+        catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private async Task ImportAsync(ImportSelection selection)
+    {
+        try
+        {
+            var before = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int totalAdded = 0, totalFoldersAdded = 0, totalDuplicate = 0, totalUnavailable = 0, totalInvalid = 0, totalFull = 0;
+            if (selection.FolderPaths.Length > 0)
+            {
+                var next = await core.SendAsync("add-folders", selection.FolderPaths);
+                ApplyState(next);
+                totalAdded += next.Import.Added;
+                totalFoldersAdded += next.Import.FoldersAdded;
+                totalDuplicate += next.Import.Duplicate;
+                totalUnavailable += next.Import.Unavailable;
+                totalInvalid += next.Import.Invalid;
+                totalFull += next.Import.Full;
+            }
+            if (selection.Paths.Length > 0)
+            {
+                var next = await core.SendAsync("import", selection.Paths);
+                ApplyState(next);
+                totalAdded += next.Import.Added;
+                totalDuplicate += next.Import.Duplicate;
+                totalUnavailable += next.Import.Unavailable;
+                totalInvalid += next.Import.Invalid;
+                totalFull += next.Import.Full;
+            }
+            if (closing) return;
+            var addedPaths = state.Videos.Where(path => !before.Contains(path)).ToArray();
+            var reasons = new List<string>();
+            var skipped = 0;
+            void AddReason(string label, int count)
+            {
+                if (count == 0) return;
+                skipped += count;
+                reasons.Add($"{label} {count} 个");
+            }
+            AddReason("格式不支持或路径无效", selection.Unsupported + totalInvalid);
+            AddReason("文件或目录不可用", selection.Unavailable + totalUnavailable);
+            AddReason("已在壁纸库中", totalDuplicate);
+            AddReason("已达上限", totalFull);
+            AddReason("超过单批上限", selection.OverLimit);
+            string title;
+            if (totalFoldersAdded > 0)
+                title = skipped == 0 ? $"已添加 {totalFoldersAdded} 个文件夹，导入 {totalAdded} 个壁纸" :
+                    $"已添加 {totalFoldersAdded} 个文件夹（导入 {totalAdded} 个），跳过 {skipped} 个";
+            else
+                title = skipped == 0 ? $"已导入 {totalAdded} 个文件" : $"已导入 {totalAdded} 个，跳过 {skipped} 个";
+            var onSettings = PlaybackPage.Visibility == Visibility.Visible;
+            ShowImportMessage(title, string.Join("，", reasons),
+                skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                autoClose: skipped == 0 && !onSettings,
+                actionText: onSettings && addedPaths.Length > 0 ? "查看壁纸" : null,
+                action: onSettings && addedPaths.Length > 0 ? () => Navigation.SelectedItem = Navigation.MenuItems[0] : null);
+            if (!onSettings && addedPaths.Length > 0) ScrollToWallpaper(addedPaths[0]);
+        }
+        catch (CoreCommandException error) { ApplyState(error.State); ShowCoreError(error.State, error.Message); }
+        catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private void ScrollToWallpaper(string path)
+    {
+        var item = FindItem(path);
+        if (item is null) return;
+        var grid = item.IsImage ? ImagesGrid : VideosGrid;
+        if (grid.Visibility != Visibility.Visible) return;
+        grid.SelectedItem = item;
+        grid.ScrollIntoView(item, ScrollIntoViewAlignment.Leading);
+    }
+
+    private async Task RemoveWallpaperAsync(VideoItem item)
+    {
+        var savedPath = item.Path;
+        var savedFit = item.Fit;
+        var savedMuted = item.Muted;
+        var savedVolume = item.Volume;
+        var wasActive = string.Equals(state.Active, savedPath, StringComparison.OrdinalIgnoreCase);
+        await SendAsync("remove", savedPath);
+        if (closing) return;
+        var title = wasActive ? $"已移除当前壁纸「{item.Name}」" : $"已从壁纸库移除「{item.Name}」";
+        ShowImportMessage(title, "不会删除原文件。", InfoBarSeverity.Informational,
+            autoClose: true, seconds: 8, actionText: "撤销",
+            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, wasActive));
+    }
+
+    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, bool wasActive)
+    {
+        try
+        {
+            ApplyState(await core.SendAsync("import", path));
+            if (fit != 0) ApplyState(await core.SendAsync("video-fit", path, fit.ToString()));
+            if (!VideoItem.IsImagePath(path))
+            {
+                if (!muted) ApplyState(await core.SendAsync("video-mute", path, "0"));
+                if (volume != 100) ApplyState(await core.SendAsync("video-volume", path, volume.ToString()));
+            }
+            if (wasActive) ApplyState(await core.SendAsync("apply", path));
         }
         catch (CoreCommandException error) { ApplyState(error.State); ShowCoreError(error.State, error.Message); }
         catch (Exception error) { ShowError(error.Message); }
@@ -513,6 +976,12 @@ public sealed partial class MainWindow : Window
         .FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
 
     private VideoItem? SelectedWallpaper => (ImagesGrid.SelectedItem ?? VideosGrid.SelectedItem) as VideoItem;
+
+    private void SelectWallpaperItem(VideoItem video)
+    {
+        if (video.IsImage && images.Contains(video)) { ImagesGrid.SelectedItem = video; VideosGrid.SelectedItem = null; }
+        else if (!video.IsImage && videos.Contains(video)) { VideosGrid.SelectedItem = video; ImagesGrid.SelectedItem = null; }
+    }
 
     private void UpdateApplyButton()
     {
@@ -531,12 +1000,52 @@ public sealed partial class MainWindow : Window
         UpdateApplyButton();
     }
 
+    private async void Wallpaper_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: VideoItem video })
+            await SendAsync("apply", video.Path);
+    }
+
+    private async void WallpaperGrid_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (sender is not GridView { SelectedItem: VideoItem video }) return;
+        if (args.Key == VirtualKey.Enter)
+        {
+            args.Handled = true;
+            await SendAsync("apply", video.Path);
+        }
+        else if (args.Key == VirtualKey.Delete)
+        {
+            args.Handled = true;
+            await RemoveWallpaperAsync(video);
+        }
+    }
+
+    private void CurrentWallpaper_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not FrameworkElement element) return;
+        var path = DisplayedWallpaperPath;
+        var item = FindItem(path);
+        if (item is null) return;
+        var menu = CreateWallpaperMenu(item);
+        if (args.TryGetPosition(element, out var point)) menu.ShowAt(element, new FlyoutShowOptions { Position = point });
+        else menu.ShowAt(element);
+        args.Handled = true;
+    }
+
+    private void CurrentMenu_Click(object sender, RoutedEventArgs args)
+    {
+        var path = DisplayedWallpaperPath;
+        var item = FindItem(path);
+        if (item is null || sender is not FrameworkElement element) return;
+        CreateWallpaperMenu(item).ShowAt(element);
+    }
+
     private async void ApplySelected_Click(object sender, RoutedEventArgs args)
     {
         if (SelectedWallpaper is { } item) await SendAsync("apply", item.Path);
     }
     private async void ApplyItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("apply", path); }
-    private async void RemoveItem_Click(object sender, RoutedEventArgs args) { if (sender is MenuFlyoutItem { Tag: string path }) await SendAsync("remove", path); }
     private async void RefreshThumbnail_Click(object sender, RoutedEventArgs args)
     {
         if (sender is MenuFlyoutItem { Tag: string path } &&
@@ -620,6 +1129,12 @@ public sealed partial class MainWindow : Window
         PageHeading.Visibility = page == "playback" ? Visibility.Visible : Visibility.Collapsed;
         WallpaperSearch.Visibility = LibraryPage.Visibility;
         LibraryActions.Visibility = page == "library" ? Visibility.Visible : Visibility.Collapsed;
+        if (ImportBar.IsOpen && ImportBar.Severity is InfoBarSeverity.Success or InfoBarSeverity.Informational && importAction is null)
+        {
+            importDismissTimer.Stop();
+            ImportBar.IsOpen = false;
+            UpdateNotificationHost();
+        }
         if (page == "library") _ = LoadThumbnailsAsync();
     }
 }

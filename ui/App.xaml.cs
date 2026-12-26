@@ -36,7 +36,7 @@ public partial class App : Application
             if (!first)
             {
                 var existing = FindExistingWindow();
-                if (existing != 0) { ShowWindow(existing, 9); SetForegroundWindow(existing); }
+                if (existing != 0) { ShowWindow(existing, IsIconic(existing) ? 9 : 5); SetForegroundWindow(existing); }
                 Exit();
                 return;
             }
@@ -88,5 +88,6 @@ public partial class App : Application
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool QueryFullProcessImageName(nint process, uint flags, [Out] char[] exeName, ref int size);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(nint handle);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
 }

@@ -7,9 +7,88 @@
 #include <wincodec.h>
 #include <cmath>
 #include <new>
+#include <thread>
 
 namespace qj {
 namespace {
+struct DecodedImage {
+    std::vector<BYTE> pixels;
+    UINT nativeWidth{}, nativeHeight{};
+    UINT decodedWidth{}, decodedHeight{};
+};
+DecodedImage DecodeImageFile(const fs::path& path, SIZE targetSize) {
+    ComPtr<IWICImagingFactory> factory;
+    Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
+        L"初始化图片解码器失败");
+    ComPtr<IWICBitmapDecoder> decoder;
+    Check(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder),
+        L"无法打开图片，请检查文件及 Windows 图片解码器");
+    ComPtr<IWICBitmapFrameDecode> frame;
+    Check(decoder->GetFrame(0, &frame), L"读取图片首帧失败");
+    ComPtr<IWICBitmapSource> source = frame;
+    ComPtr<IWICMetadataQueryReader> metadata;
+    if (SUCCEEDED(frame->GetMetadataQueryReader(&metadata))) {
+        PROPVARIANT orientation{};
+        if ((SUCCEEDED(metadata->GetMetadataByName(L"/app1/ifd/{ushort=274}", &orientation)) ||
+            SUCCEEDED(metadata->GetMetadataByName(L"/ifd/{ushort=274}", &orientation))) &&
+            orientation.vt == VT_UI2 && orientation.uiVal >= 2 && orientation.uiVal <= 8) {
+            // Apply the EXIF orientation before calculating the display size.
+            constexpr WICBitmapTransformOptions transforms[] = {
+                WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
+                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal),
+                WICBitmapTransformRotate90,
+                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal),
+                WICBitmapTransformRotate270
+            };
+            const auto transform = transforms[orientation.uiVal - 2];
+            PropVariantClear(&orientation);
+            ComPtr<IWICBitmapFlipRotator> rotated;
+            Check(factory->CreateBitmapFlipRotator(&rotated), L"初始化图片方向失败");
+            Check(rotated->Initialize(source.Get(), transform), L"调整图片方向失败");
+            source = rotated;
+        } else PropVariantClear(&orientation);
+    }
+    UINT nativeWidth{}, nativeHeight{};
+    Check(source->GetSize(&nativeWidth, &nativeHeight), L"读取图片尺寸失败");
+    constexpr UINT maxPixels = 64'000'000;
+    if (!nativeWidth || !nativeHeight || nativeWidth > 32767 || nativeHeight > 32767 || nativeWidth > maxPixels / nativeHeight)
+        throw Failure(L"图片尺寸无效或超过 6400 万像素", E_INVALIDARG);
+    UINT decodeWidth = nativeWidth, decodeHeight = nativeHeight;
+    if (targetSize.cx > 0 && targetSize.cy > 0) {
+        if (nativeWidth > static_cast<UINT>(targetSize.cx) && nativeHeight > static_cast<UINT>(targetSize.cy)) {
+            const double scale = std::max(static_cast<double>(targetSize.cx) / nativeWidth,
+                static_cast<double>(targetSize.cy) / nativeHeight);
+            if (scale < 1.0) {
+                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
+                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
+            }
+        } else {
+            const UINT maxSingleAxis = static_cast<UINT>(std::max(targetSize.cx, targetSize.cy)) * 2U;
+            const UINT longest = std::max(nativeWidth, nativeHeight);
+            if (maxSingleAxis > 0 && longest > maxSingleAxis) {
+                const double scale = static_cast<double>(maxSingleAxis) / longest;
+                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
+                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
+            }
+        }
+    }
+    if (decodeWidth < nativeWidth || decodeHeight < nativeHeight) {
+        ComPtr<IWICBitmapScaler> scaler;
+        Check(factory->CreateBitmapScaler(&scaler), L"初始化图片缩放器失败");
+        Check(scaler->Initialize(source.Get(), decodeWidth, decodeHeight, WICBitmapInterpolationModeHighQualityCubic),
+            L"缩放图片失败");
+        source = scaler;
+    }
+    ComPtr<IWICFormatConverter> converter;
+    Check(factory->CreateFormatConverter(&converter), L"初始化图片像素转换失败");
+    Check(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+        nullptr, 0, WICBitmapPaletteTypeCustom), L"转换图片像素失败");
+    const UINT stride = decodeWidth * 4;
+    const UINT bytes = stride * decodeHeight;
+    std::vector<BYTE> pixels(bytes);
+    Check(converter->CopyPixels(nullptr, stride, bytes, pixels.data()), L"解码图片失败");
+    return {std::move(pixels), nativeWidth, nativeHeight, decodeWidth, decodeHeight};
+}
 std::atomic<bool> g_mediaFoundationStarted{false};
 
 ComPtr<IDXGIAdapter1> FindPrimaryMonitorAdapter() {
@@ -459,9 +538,46 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     if (qj::IsImage(path)) {
         sharedComposition.Reset();
         sharedDevice.Reset();
-        try { OpenImage(path, TargetOutputSize()); }
-        catch (const std::bad_alloc&) { throw Failure(L"图片解码所需内存不足", E_OUTOFMEMORY); }
-        Resize();
+        isImagePath_ = true;
+        imagePath_ = path;
+        const auto targetSize = TargetOutputSize();
+        if (!controller) {
+            try { OpenImage(path, targetSize); }
+            catch (const std::bad_alloc&) { throw Failure(L"图片解码所需内存不足", E_OUTOFMEMORY); }
+            Resize();
+            return;
+        }
+        auto state = std::make_shared<ImageDecodeState>();
+        imageDecode_ = state;
+        std::thread([state, controller, generation, path, targetSize]() {
+            const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const bool comInitialized = SUCCEEDED(init);
+            try {
+                if (FAILED(init) && init != RPC_E_CHANGED_MODE)
+                    throw Failure(L"初始化图片解码组件失败", init);
+                auto decoded = DecodeImageFile(path, targetSize);
+                if (!state->canceled.load()) {
+                    std::lock_guard guard(state->lock);
+                    state->pixels = std::move(decoded.pixels);
+                    state->width = decoded.nativeWidth;
+                    state->height = decoded.nativeHeight;
+                    state->decodedWidth = decoded.decodedWidth;
+                    state->decodedHeight = decoded.decodedHeight;
+                }
+            } catch (const Failure& error) {
+                std::lock_guard guard(state->lock);
+                state->error = error;
+            } catch (const std::bad_alloc&) {
+                std::lock_guard guard(state->lock);
+                state->error = Failure(L"图片解码所需内存不足", E_OUTOFMEMORY);
+            } catch (const std::exception&) {
+                std::lock_guard guard(state->lock);
+                state->error = Failure(L"解码图片失败", E_FAIL);
+            }
+            if (comInitialized) CoUninitialize();
+            if (!state->canceled.load())
+                PostMessageW(controller, MsgImageReady, generation, 0);
+        }).detach();
         return;
     }
 
@@ -569,84 +685,31 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
 }
 
 void Player::OpenImage(const fs::path& path, SIZE targetSize) {
-    ComPtr<IWICImagingFactory> factory;
-    Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-        L"初始化图片解码器失败");
-    ComPtr<IWICBitmapDecoder> decoder;
-    Check(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder),
-        L"无法打开图片，请检查文件及 Windows 图片解码器");
-    ComPtr<IWICBitmapFrameDecode> frame;
-    Check(decoder->GetFrame(0, &frame), L"读取图片首帧失败");
-    ComPtr<IWICBitmapSource> source = frame;
-    ComPtr<IWICMetadataQueryReader> metadata;
-    if (SUCCEEDED(frame->GetMetadataQueryReader(&metadata))) {
-        PROPVARIANT orientation{};
-        if ((SUCCEEDED(metadata->GetMetadataByName(L"/app1/ifd/{ushort=274}", &orientation)) ||
-            SUCCEEDED(metadata->GetMetadataByName(L"/ifd/{ushort=274}", &orientation))) &&
-            orientation.vt == VT_UI2 && orientation.uiVal >= 2 && orientation.uiVal <= 8) {
-            // Apply the EXIF orientation before calculating the display size.
-            constexpr WICBitmapTransformOptions transforms[] = {
-                WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
-                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal),
-                WICBitmapTransformRotate90,
-                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal),
-                WICBitmapTransformRotate270
-            };
-            const auto transform = transforms[orientation.uiVal - 2];
-            PropVariantClear(&orientation);
-            ComPtr<IWICBitmapFlipRotator> rotated;
-            Check(factory->CreateBitmapFlipRotator(&rotated), L"初始化图片方向失败");
-            Check(rotated->Initialize(source.Get(), transform), L"调整图片方向失败");
-            source = rotated;
-        } else PropVariantClear(&orientation);
-    }
-    UINT nativeWidth{}, nativeHeight{};
-    Check(source->GetSize(&nativeWidth, &nativeHeight), L"读取图片尺寸失败");
-    constexpr UINT maxPixels = 64'000'000;
-    if (!nativeWidth || !nativeHeight || nativeWidth > 32767 || nativeHeight > 32767 || nativeWidth > maxPixels / nativeHeight)
-        throw Failure(L"图片尺寸无效或超过 6400 万像素", E_INVALIDARG);
-    UINT decodeWidth = nativeWidth, decodeHeight = nativeHeight;
-    if (targetSize.cx > 0 && targetSize.cy > 0) {
-        if (nativeWidth > static_cast<UINT>(targetSize.cx) && nativeHeight > static_cast<UINT>(targetSize.cy)) {
-            const double scale = std::max(static_cast<double>(targetSize.cx) / nativeWidth,
-                static_cast<double>(targetSize.cy) / nativeHeight);
-            if (scale < 1.0) {
-                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
-                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
-            }
-        } else {
-            const UINT maxSingleAxis = static_cast<UINT>(std::max(targetSize.cx, targetSize.cy)) * 2U;
-            const UINT longest = std::max(nativeWidth, nativeHeight);
-            if (maxSingleAxis > 0 && longest > maxSingleAxis) {
-                const double scale = static_cast<double>(maxSingleAxis) / longest;
-                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
-                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
-            }
-        }
-    }
-    if (decodeWidth < nativeWidth || decodeHeight < nativeHeight) {
-        ComPtr<IWICBitmapScaler> scaler;
-        Check(factory->CreateBitmapScaler(&scaler), L"初始化图片缩放器失败");
-        Check(scaler->Initialize(source.Get(), decodeWidth, decodeHeight, WICBitmapInterpolationModeHighQualityCubic),
-            L"缩放图片失败");
-        source = scaler;
-    }
-    ComPtr<IWICFormatConverter> converter;
-    Check(factory->CreateFormatConverter(&converter), L"初始化图片像素转换失败");
-    Check(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
-        nullptr, 0, WICBitmapPaletteTypeCustom), L"转换图片像素失败");
-    const UINT stride = decodeWidth * 4;
-    const UINT bytes = stride * decodeHeight;
-    std::vector<BYTE> pixels(bytes);
-    Check(converter->CopyPixels(nullptr, stride, bytes, pixels.data()), L"解码图片失败");
+    auto decoded = DecodeImageFile(path, targetSize);
     InvalidateImageCache();
-    imagePixels_ = std::move(pixels);
+    imagePixels_ = std::move(decoded.pixels);
     imagePath_ = path;
-    width_ = nativeWidth;
-    height_ = nativeHeight;
-    decodedWidth_ = decodeWidth;
-    decodedHeight_ = decodeHeight;
+    isImagePath_ = true;
+    width_ = decoded.nativeWidth;
+    height_ = decoded.nativeHeight;
+    decodedWidth_ = decoded.decodedWidth;
+    decodedHeight_ = decoded.decodedHeight;
     ready_ = true;
+}
+
+void Player::FinishImageDecode() {
+    auto state = std::move(imageDecode_);
+    if (!state) return;
+    std::lock_guard guard(state->lock);
+    if (state->error) throw *state->error;
+    InvalidateImageCache();
+    imagePixels_ = std::move(state->pixels);
+    width_ = state->width;
+    height_ = state->height;
+    decodedWidth_ = state->decodedWidth;
+    decodedHeight_ = state->decodedHeight;
+    ready_ = !imagePixels_.empty();
+    Resize();
 }
 
 void Player::InvalidateImageCache() const {
@@ -660,7 +723,7 @@ void Player::InvalidateImageCache() const {
 void Player::RenderImageToDc(HDC dc, RECT destination) const {
     const LONG w = destination.right - destination.left;
     const LONG h = destination.bottom - destination.top;
-    if (!IsImage() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
+    if (imagePixels_.empty() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
     int x{}, y{}, sourceW = static_cast<int>(decodedWidth_), sourceH = static_cast<int>(decodedHeight_);
     if (fit_ == FitMode::Fill) {
         const auto crop = FillCrop(decodedWidth_, decodedHeight_, static_cast<UINT>(w), static_cast<UINT>(h));
@@ -696,7 +759,7 @@ void Player::RenderImageToDc(HDC dc, RECT destination) const {
 void Player::PaintImage(HDC dc, RECT destination, const RECT* clip) const {
     const LONG w = destination.right - destination.left;
     const LONG h = destination.bottom - destination.top;
-    if (!IsImage() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
+    if (imagePixels_.empty() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
 
     RECT target = destination;
     if (clip && !IntersectRect(&target, &destination, clip)) return;
@@ -782,7 +845,7 @@ bool Player::HandlePlaybackEvent(DWORD event) {
 
 void Player::Resize() {
     if (IsImage()) {
-        if (window_) {
+        if (window_ && !imagePixels_.empty()) {
             const auto target = TargetOutputSize();
             if ((decodedWidth_ < width_ || decodedHeight_ < height_) &&
                 (target.cx > static_cast<LONG>(decodedWidth_) || target.cy > static_cast<LONG>(decodedHeight_)) &&
@@ -861,6 +924,10 @@ void Player::SetFit(FitMode fit) {
 }
 
 void Player::Close() {
+    if (imageDecode_) {
+        imageDecode_->canceled.store(true);
+        imageDecode_.reset();
+    }
     InvalidateImageCache();
     if (notify_) notify_->Detach();
     if (engine_) engine_->Shutdown();
@@ -872,7 +939,7 @@ void Player::Close() {
     adapterName_.clear();
     imagePath_.clear();
     std::vector<BYTE>().swap(imagePixels_);
-    window_ = nullptr; ready_ = false; paused_ = false; width_ = height_ = 0;
+    window_ = nullptr; ready_ = false; paused_ = false; isImagePath_ = false; width_ = height_ = 0;
     decodedWidth_ = decodedHeight_ = 0;
     lastVideoWidth_ = lastVideoHeight_ = 0;
     lastVideoFit_ = FitMode::Fill;

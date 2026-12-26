@@ -7,6 +7,9 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dcomp.h>
+#include <memory>
+#include <mutex>
+#include <optional>
 
 namespace qj {
 void EnsureMediaFoundation();
@@ -26,6 +29,7 @@ public:
     void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
         int volume = 100, bool temporarilyMuted = false, double startTime = 0.0);
     void Ready();
+    void FinishImageDecode();
     // Returns true once a pending wallpaper is ready to be saved.
     bool HandlePlaybackEvent(DWORD event);
     void Resize();
@@ -37,7 +41,7 @@ public:
     void Close();
     bool IsReady() const { return ready_; }
     bool HasVideoFrame() const { return videoFrameReady_; }
-    bool IsImage() const { return !imagePixels_.empty(); }
+    bool IsImage() const { return isImagePath_ || !imagePixels_.empty(); }
     bool IsPaused() const { return IsImage() ? paused_ : !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && (muted_ || engine_->GetMuted()); }
     int Volume() const { return volume_; }
@@ -54,13 +58,21 @@ public:
     std::wstring AdapterName() const { return adapterName_; }
 private:
     enum class FirstFrame { Waiting, Stepping, Shown };
+    struct ImageDecodeState {
+        std::atomic<bool> canceled{};
+        std::mutex lock;
+        std::vector<BYTE> pixels;
+        UINT width{}, height{};
+        UINT decodedWidth{}, decodedHeight{};
+        std::optional<Failure> error;
+    };
     void OpenImage(const fs::path& path, SIZE targetSize = {});
     void InvalidateImageCache() const;
     void RenderImageToDc(HDC dc, RECT destination) const;
     SIZE TargetOutputSize() const;
     void StepToFirstFrame();
     HWND window_{};
-    bool ready_{}, paused_{};
+    bool ready_{}, paused_{}, isImagePath_{};
     bool muted_{true}, audioPipelineActive_{}, usingNv12_{};
     int volume_{100};
     double startTime_{};
@@ -75,6 +87,7 @@ private:
     HANDLE surfaceHandle_{};
     fs::path imagePath_;
     std::vector<BYTE> imagePixels_;
+    std::shared_ptr<ImageDecodeState> imageDecode_;
     mutable HBITMAP cachedBitmap_{};
     mutable LONG cachedWidth_{}, cachedHeight_{};
     mutable FitMode cachedFit_{FitMode::Fill};

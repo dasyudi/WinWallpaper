@@ -12,6 +12,15 @@ public sealed record ImportReport
     public int Unavailable { get; init; }
     public int Invalid { get; init; }
     public int Full { get; init; }
+    public int FoldersAdded { get; init; }
+}
+
+public sealed record FolderSource
+{
+    public string Path { get; init; } = "";
+    public bool Available { get; init; }
+    public int ImageCount { get; init; }
+    public int VideoCount { get; init; }
 }
 
 public sealed record WallpaperPreferences
@@ -46,6 +55,8 @@ public sealed record CoreState
     public int Fit { get; init; }
     public string[] Videos { get; init; } = [];
     public WallpaperPreferences[] VideoSettings { get; init; } = [];
+    public FolderSource[] Folders { get; init; } = [];
+    public string[] StandaloneFiles { get; init; } = [];
 }
 
 internal sealed class CoreCommandException(CoreState state) : IOException(
@@ -63,8 +74,9 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
-    internal const int ExpectedProtocol = 3;
-    internal const int MaxVideos = 100;
+    internal const int ExpectedProtocol = 4;
+    internal const int MaxVideos = 500;
+    internal const int MaxFolders = 50;
     internal static string ExpectedVersion { get; } =
         typeof(CoreClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion.Split('+')[0]
@@ -85,6 +97,14 @@ internal sealed class CoreClient
         directory = testDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DynamicWallpaper");
     }
 
+    internal void ResetConnection()
+    {
+        connected = false;
+        cachedWindow = 0;
+        cachedRevision = 0;
+        cachedState = null;
+    }
+
     public async Task<CoreState> ReadAsync()
     {
         await gate.WaitAsync();
@@ -99,7 +119,8 @@ internal sealed class CoreClient
         {
             return await Task.Run(() =>
             {
-                var maxArguments = command == "relocate-batch" ? MaxVideos * 2 : MaxVideos;
+                var maxArguments = command == "relocate-batch" ? MaxVideos * 2 :
+                    command == "add-folders" ? MaxFolders : MaxVideos;
                 if (string.IsNullOrEmpty(command) || arguments.Length > maxArguments ||
                     new[] { command }.Concat(arguments).Any(value => string.IsNullOrEmpty(value) ||
                         value.Length > 32767 || value.Any(char.IsControl)))
@@ -168,7 +189,8 @@ internal sealed class CoreClient
             state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
-                state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos))
+                state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos) ||
+            state.Import.FoldersAdded is < 0 or > MaxFolders)
             throw new IOException("播放器状态包含无效数据。");
         if (state.VideoSettings is null || state.VideoSettings.Length != state.Videos.Length ||
             state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2 || item.Volume is < 0 or > 100))
@@ -180,13 +202,43 @@ internal sealed class CoreClient
             paths[i] = Path.GetFullPath(state.Videos[i]);
             if (!pathSet.Add(paths[i])) throw new IOException("壁纸库包含重复路径。");
         }
+        static string NormalizeFolder(string path)
+        {
+            var full = Path.GetFullPath(path);
+            return full.Length > 3 ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : full;
+        }
+        if (state.Folders is null || state.Folders.Length > MaxFolders ||
+            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.ImageCount < 0 || folder.VideoCount < 0))
+            throw new IOException("壁纸文件夹来源包含无效数据。");
+        var folderPaths = new FolderSource[state.Folders.Length];
+        var folderSet = new HashSet<string>(folderPaths.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.Folders.Length; ++i)
+        {
+            var normalized = NormalizeFolder(state.Folders[i].Path);
+            if (!folderSet.Add(normalized)) throw new IOException("壁纸文件夹来源包含重复路径。");
+            folderPaths[i] = state.Folders[i] with { Path = normalized };
+        }
+        if (state.StandaloneFiles is null || state.StandaloneFiles.Length > MaxVideos ||
+            state.StandaloneFiles.Any(path => !ValidPath(path)))
+            throw new IOException("单个壁纸来源包含无效数据。");
+        var standalone = new string[state.StandaloneFiles.Length];
+        var standaloneSet = new HashSet<string>(standalone.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.StandaloneFiles.Length; ++i)
+        {
+            standalone[i] = Path.GetFullPath(state.StandaloneFiles[i]);
+            if (!standaloneSet.Add(standalone[i])) throw new IOException("单个壁纸来源包含重复路径。");
+        }
         static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
             throw new IOException("播放器状态包含无效的壁纸路径。");
         var active = Normalize(state.Active);
         var pending = Normalize(state.PendingVideo);
         if ((active.Length > 0 && !pathSet.Contains(active)) || (pending.Length > 0 && !pathSet.Contains(pending)))
             throw new IOException("当前壁纸不在壁纸库中。");
-        return state with { Videos = paths, Active = active, PendingVideo = pending, ErrorVideo = Normalize(state.ErrorVideo) };
+        return state with
+        {
+            Videos = paths, Active = active, PendingVideo = pending, ErrorVideo = Normalize(state.ErrorVideo),
+            Folders = folderPaths, StandaloneFiles = standalone
+        };
     }
 
     private nint EnsureCore()

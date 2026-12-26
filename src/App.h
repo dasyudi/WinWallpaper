@@ -44,12 +44,21 @@ private:
         HWND window{};
         UINT generation{};
     };
+    struct FolderSourceStatus {
+        fs::path path;
+        bool available{};
+        size_t imageCount{}, videoCount{};
+    };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
     static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
     void RegisterClasses();
+    void RebuildLibrary();
+    bool InLibrary(const fs::path& path) const;
     void Import(const std::vector<fs::path>& paths);
+    void AddFolders(const std::vector<fs::path>& folders);
+    void RemoveFolder(const fs::path& folder);
     void Command(UINT id);
     bool ReceiveCommand(const std::wstring& text);
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
@@ -86,6 +95,8 @@ private:
     Options options_;
     fs::path dataDirectory_;
     Settings settings_;
+    std::vector<fs::path> resolvedVideos_;
+    std::vector<FolderSourceStatus> folderStatuses_;
     PolicyState policy_;
     PauseReason currentReason_{PauseReason::None};
     std::unique_ptr<Player> player_ = std::make_unique<Player>();
@@ -105,7 +116,7 @@ private:
     WPARAM snapshotRevision_{};
     fs::path pendingVideo_, failedVideo_;
     bool failedVideoMissing_{};
-    struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}; } importResult_;
+    struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}, foldersAdded{}; } importResult_;
     std::wstring lastError_, lastCommandError_;
     std::string lastSnapshotBody_;
     std::unique_ptr<SmokeTest> smoke_;

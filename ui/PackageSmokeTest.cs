@@ -38,11 +38,12 @@ public sealed partial class MainWindow
             }
             var destinations = Navigation.MenuItems.Cast<NavigationViewItem>().ToArray();
             Expect(destinations.Length == 2 && destinations.Select(destination => destination.Content as string).SequenceEqual(["壁纸", "设置"]) &&
+                Navigation.CompactModeThresholdWidth == 0 && Navigation.ExpandedModeThresholdWidth == 0 &&
                 destinations.All(destination => destination.Icon is null &&
                     destination.ContentTemplate.LoadContent() is StackPanel { Orientation: Orientation.Vertical, HorizontalAlignment: HorizontalAlignment.Center } content &&
                     content.Children.Count == 2 && content.Children[0] is SymbolIcon { HorizontalAlignment: HorizontalAlignment.Center } &&
                     content.Children[1] is TextBlock { TextAlignment: TextAlignment.Center, HorizontalAlignment: HorizontalAlignment.Center }),
-                "navigation exposes two short labels and centers the icon above the text");
+                "navigation exposes two short labels, never collapses, and centers the icon above the text");
             Navigation.SelectedItem = destinations[1];
             Expect(PlaybackPage.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Collapsed &&
                 WallpaperSearch.Visibility == Visibility.Collapsed, "settings navigation hides the library search");
@@ -73,6 +74,8 @@ public sealed partial class MainWindow
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion, Videos = [options.Video], Startup = true });
             Expect(StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
                 "current startup registration needs no update action");
+            Expect(VideoItem.FormatFileSize(512) == "512 B" && VideoItem.FormatFileSize(2048) == "2 KB" &&
+                VideoItem.FormatFileSize(5 * 1024 * 1024) == "5 MB", "file sizes avoid displaying 0 MB for small images");
             var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
             ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false, Volume = 50 }] });
             var firstMenu = CreateWallpaperMenu(videos[0]);
@@ -89,10 +92,15 @@ public sealed partial class MainWindow
                 ((RadioMenuFlyoutItem)firstVolume.Items[0]).IsChecked &&
                 ((RadioMenuFlyoutItem)secondVolume.Items[2]).IsChecked,
                 "each video context menu shows its own volume submenu and preset check");
+            Expect(videos[1].AudioIndicatorVisibility == Visibility.Visible && videos[1].AudioIndicatorText == "50%" &&
+                videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸"),
+                "cards surface non-default audio and fit states");
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
                 ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate &&
                 secondVolume.Tag as string == alternate,
                 "editing an inactive wallpaper targets its own path");
+            Expect(secondMenu.Items.OfType<MenuFlyoutItem>().Any(menuItem => menuItem.Text == "重新定位…"),
+                "missing wallpapers expose relocate directly in their context menu");
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
                 CheckWallpaperMenuLayout(firstMenu, theme, Expect);
             var imageItem = new VideoItem(png.Path);
@@ -118,7 +126,7 @@ public sealed partial class MainWindow
             async Task ChangeSearchAsync(string text)
             {
                 var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                void OnChanged(object sender, TextChangedEventArgs args) => changed.TrySetResult();
+                void OnChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => changed.TrySetResult();
                 WallpaperSearch.TextChanged += OnChanged;
                 try
                 {
@@ -129,9 +137,9 @@ public sealed partial class MainWindow
             }
             await ChangeSearchAsync("  WINWALLPAPER  ");
             Expect(images.Count == 1 && ReferenceEquals(images[0], activeImage) &&
-                videos.Count == 1 && videos[0].Path == searchVideo && VideoCount.Text == "1 个视频" &&
+                videos.Count == 1 && videos[0].Path == searchVideo && VideoCount.Text == "1 / 2 个视频" &&
                 SelectedWallpaper is null && !ApplySelectedButton.IsEnabled,
-                "one case-insensitive partial filename search filters both sections and deselects hidden cards");
+                "one case-insensitive partial filename search filters both sections and shows match totals");
             ImagesGrid.SelectedItem = activeImage;
             await ChangeSearchAsync(".PNG");
             Expect(ReferenceEquals(SelectedWallpaper, activeImage) && ApplySelectedButton.IsEnabled &&
@@ -176,8 +184,9 @@ public sealed partial class MainWindow
                 Status = "已停止并释放资源 · 主屏被窗口覆盖" });
             await LoadItemThumbnailAsync(nextVideo);
             Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
-                PlaybackStatus.Text.StartsWith("等待应用", StringComparison.Ordinal),
-                "covering the desktop keeps the queued wallpaper visible with a waiting status");
+                PlaybackStatus.Text.StartsWith("等待应用", StringComparison.Ordinal) &&
+                nextVideo.BadgeVisibility == Visibility.Visible && nextVideo.BadgeText == "等待应用",
+                "covering the desktop keeps the queued wallpaper visible with a waiting status and card badge");
             ApplyState(pending with { Active = options.Video, PendingVideo = "", Status = "已手动暂停" });
             Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
                 PlaybackStatus.Text == "已手动暂停", "a successful switch keeps the new preview and clears the waiting status");
@@ -191,8 +200,27 @@ public sealed partial class MainWindow
             Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled &&
                 CurrentVolumePanel.Visibility == Visibility.Visible && CurrentVolumeSlider.IsEnabled &&
                 CurrentVolumeLabel.Text == "75%", "switching back to video restores pause and volume controls");
+            ApplyState(new CoreState
+            {
+                Version = CoreClient.ExpectedVersion,
+                Folders =
+                [
+                    new() { Path = @"C:\SharedFolder", Available = true, ImageCount = 2, VideoCount = 3 },
+                    new() { Path = @"C:\EmptyFolder", Available = true, ImageCount = 0, VideoCount = 0 }
+                ],
+                StandaloneFiles = [png.Path, options.Video]
+            });
+            Expect(imageSources.Count == 2 && imageSources[0].IsFolder && imageSources[0].Path == @"C:\SharedFolder" &&
+                !imageSources[1].IsFolder && imageSources[1].Path == png.Path &&
+                videoSources.Count == 2 && videoSources[0].IsFolder && videoSources[0].Path == @"C:\SharedFolder" &&
+                !videoSources[1].IsFolder && videoSources[1].Path == options.Video &&
+                emptyFolderSources.Count == 1 && EmptyFoldersCard.Visibility == Visibility.Visible,
+                "settings sources separate image/video folders, standalone files, and empty folders");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
-            Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed, "empty library and disabled startup state apply");
+            Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed &&
+                StartupUpdatePanel.Visibility == Visibility.Collapsed && EmptyFoldersCard.Visibility == Visibility.Collapsed &&
+                NotificationHost.Visibility == Visibility.Collapsed,
+                "empty library, disabled startup, and closed notification host collapse cleanly");
             var duplicateRejected = false;
             try
             {

@@ -132,6 +132,27 @@ fs::path NormalizeWallpaperPath(const fs::path& path) {
         throw Failure(L"壁纸路径无效，请重新导入本地图片或视频", E_INVALIDARG);
     return path.lexically_normal();
 }
+fs::path NormalizeFolderPath(const fs::path& path) {
+    const auto& text = path.native();
+    if (text.empty() || text.size() > MaxPathCharacters || !path.is_absolute() ||
+        std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == L'"'; }))
+        throw Failure(L"文件夹路径无效，请选择本地文件夹", E_INVALIDARG);
+    auto normalized = path.lexically_normal().wstring();
+    while (normalized.size() > 3 && (normalized.back() == L'\\' || normalized.back() == L'/'))
+        normalized.pop_back();
+    if (normalized.size() == 2 && normalized[1] == L':') normalized.push_back(L'\\');
+    return normalized;
+}
+bool IsPathUnderFolder(const fs::path& file, const fs::path& folder) {
+    const auto fileText = file.lexically_normal().wstring();
+    const auto folderText = folder.lexically_normal().wstring();
+    if (folderText.empty() || fileText.size() <= folderText.size()) return false;
+    if (CompareStringOrdinal(fileText.c_str(), static_cast<int>(folderText.size()),
+        folderText.c_str(), static_cast<int>(folderText.size()), TRUE) != CSTR_EQUAL)
+        return false;
+    return folderText.back() == L'\\' || folderText.back() == L'/' ||
+        fileText[folderText.size()] == L'\\' || fileText[folderText.size()] == L'/';
+}
 bool SameVideoPath(const fs::path& left, const fs::path& right) {
     return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
@@ -178,16 +199,65 @@ Settings Settings::Load(const fs::path& directory) {
             }
         } catch (const Failure&) { /* Ignore invalid entries without losing the remaining library. */ }
     }
+    const UINT folderCount = std::min(ReadIniUint(entries, L"folders", L"count"), static_cast<UINT>(MaxFolders));
+    value.folders.reserve(folderCount);
+    for (UINT i = 0; i < folderCount; ++i) {
+        try {
+            const auto normalized = NormalizeFolderPath(ReadIni(entries, L"folders", std::to_wstring(i)));
+            if (std::none_of(value.folders.begin(), value.folders.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+                value.folders.push_back(normalized);
+        } catch (const Failure&) {}
+    }
+    const UINT excludedCount = std::min(ReadIniUint(entries, L"excluded", L"count"), static_cast<UINT>(MaxVideos));
+    value.excluded.reserve(excludedCount);
+    for (UINT i = 0; i < excludedCount; ++i) {
+        try {
+            const auto normalized = NormalizeWallpaperPath(ReadIni(entries, L"excluded", std::to_wstring(i)));
+            if (std::none_of(value.excluded.begin(), value.excluded.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+                value.excluded.push_back(normalized);
+        } catch (const Failure&) {}
+    }
+    const UINT prefCount = std::min(ReadIniUint(entries, L"wallpaperprefs", L"count"), static_cast<UINT>(MaxVideos));
+    for (UINT i = 0; i < prefCount; ++i) {
+        try {
+            const auto section = L"wallpaperpref" + std::to_wstring(i);
+            const auto normalized = NormalizeWallpaperPath(ReadIni(entries, section, L"path"));
+            WallpaperPreferences preferences{value.mute, value.volume, value.fit};
+            const auto muted = ReadIni(entries, section, L"mute");
+            if (muted == L"0" || muted == L"1") preferences.mute = muted == L"1";
+            int itemVolume = value.volume;
+            if (ParseIniVolume(ReadIni(entries, section, L"volume"), itemVolume)) preferences.volume = itemVolume;
+            const auto mode = ReadIni(entries, section, L"fit");
+            if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
+            const auto existing = std::find_if(value.wallpaperOptions.begin(), value.wallpaperOptions.end(),
+                [&](const WallpaperOptions& option) { return SameVideoPath(option.path, normalized); });
+            if (existing == value.wallpaperOptions.end()) value.wallpaperOptions.push_back({normalized, preferences});
+            else existing->preferences = preferences;
+        } catch (const Failure&) {}
+    }
     try { value.active = NormalizeWallpaperPath(value.active); } catch (const Failure&) { value.active.clear(); }
     const auto active = std::find_if(value.videos.begin(), value.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, value.active); });
-    value.active = active != value.videos.end() ? *active : fs::path{};
+    if (active != value.videos.end()) {
+        value.active = *active;
+    } else if (!value.active.empty()) {
+        const bool inFolder = std::any_of(value.folders.begin(), value.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(value.active, folder); });
+        const bool isExcluded = std::any_of(value.excluded.begin(), value.excluded.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, value.active); });
+        if (!inFolder || isExcluded) value.active.clear();
+    }
     return value;
 }
 void Settings::Save(const fs::path& directory) const {
-    if (videos.size() > MaxVideos) throw Failure(L"壁纸库最多保存 100 项", E_BOUNDS);
+    if (videos.size() > MaxVideos) throw Failure(L"壁纸库最多保存 500 项", E_BOUNDS);
+    if (folders.size() > MaxFolders) throw Failure(L"最多添加 50 个壁纸文件夹", E_BOUNDS);
     const auto quotePath = [](const fs::path& path) -> std::wstring {
         if (path.empty()) return {};
         return L"\"" + NormalizeWallpaperPath(path).native() + L"\"";
+    };
+    const auto quoteFolder = [](const fs::path& path) -> std::wstring {
+        if (path.empty()) return {};
+        return L"\"" + NormalizeFolderPath(path).native() + L"\"";
     };
     std::wostringstream output;
     output << L'\xFEFF' << L"[General]\r\nMute=" << (mute ? 1 : 0)
@@ -202,8 +272,29 @@ void Settings::Save(const fs::path& directory) const {
     for (size_t i = 0; i < videos.size(); ++i) {
         const auto preferences = PreferencesAt(i);
         output << L"[Wallpaper" << i << L"]\r\nMute=" << (preferences.mute ? 1 : 0)
-            << L"\r\nVolume=" << preferences.volume
+            << L"\r\nVolume=" << std::clamp(preferences.volume, 0, 100)
             << L"\r\nFit=" << static_cast<int>(preferences.fit) << L"\r\n";
+    }
+    output << L"[Folders]\r\nCount=" << folders.size() << L"\r\n";
+    for (size_t i = 0; i < folders.size(); ++i)
+        output << i << L'=' << quoteFolder(folders[i]) << L"\r\n";
+    output << L"[Excluded]\r\nCount=" << excluded.size() << L"\r\n";
+    for (size_t i = 0; i < excluded.size(); ++i)
+        output << i << L'=' << quotePath(excluded[i]) << L"\r\n";
+    std::vector<const WallpaperOptions*> folderPrefs;
+    for (const auto& option : wallpaperOptions) {
+        const bool inVideos = std::any_of(videos.begin(), videos.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, option.path); });
+        if (!inVideos) folderPrefs.push_back(&option);
+    }
+    if (folderPrefs.size() > MaxVideos) folderPrefs.resize(MaxVideos);
+    output << L"[WallpaperPrefs]\r\nCount=" << folderPrefs.size() << L"\r\n";
+    for (size_t i = 0; i < folderPrefs.size(); ++i) {
+        const auto& option = *folderPrefs[i];
+        output << L"[WallpaperPref" << i << L"]\r\nPath=" << quotePath(option.path)
+            << L"\r\nMute=" << (option.preferences.mute ? 1 : 0)
+            << L"\r\nVolume=" << std::clamp(option.preferences.volume, 0, 100)
+            << L"\r\nFit=" << static_cast<int>(option.preferences.fit) << L"\r\n";
     }
     const auto data = output.str();
     WriteDataFile(directory / L"settings.ini", directory / L"settings.pending.ini",
@@ -220,9 +311,9 @@ WallpaperPreferences Settings::PreferencesAt(size_t index) const {
         return wallpaperOptions[index].preferences;
     return PreferencesFor(videos[index]);
 }
-void Settings::SetPreferences(const fs::path& path, WallpaperPreferences preferences) {
+void Settings::SetPreferences(const fs::path& path, WallpaperPreferences preferences, bool requireInVideos) {
     const auto normalized = NormalizeWallpaperPath(path);
-    if (std::none_of(videos.begin(), videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+    if (requireInVideos && std::none_of(videos.begin(), videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
         throw Failure(L"壁纸已从壁纸库移除", E_INVALIDARG);
     if (preferences.volume < 0 || preferences.volume > 100)
         throw Failure(L"音量参数无效", E_INVALIDARG);

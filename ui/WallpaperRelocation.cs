@@ -4,6 +4,24 @@ internal sealed record RelocationPlan(string[] Arguments, int Ambiguous, int Not
 
 internal static class WallpaperRelocation
 {
+    internal static (int Missing, int Unavailable) CountMissing(string[] library, CancellationToken token)
+    {
+        int missing = 0, unavailable = 0;
+        foreach (var path in library)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) ++missing;
+            }
+            catch (FileNotFoundException) { ++missing; }
+            catch (DirectoryNotFoundException) { ++missing; }
+            catch (UnauthorizedAccessException) { ++unavailable; }
+            catch (IOException) { ++unavailable; }
+        }
+        return (missing, unavailable);
+    }
+
     internal static RelocationPlan Scan(string root, string[] library, CancellationToken token)
     {
         // Confirm the chosen root folder itself exists and is readable before skipping restricted subdirectories.

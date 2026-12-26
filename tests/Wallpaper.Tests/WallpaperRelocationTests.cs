@@ -40,6 +40,12 @@ public sealed class WallpaperRelocationTests
             Assert.AreEqual(3, plan.Ambiguous);
             Assert.AreEqual(1, plan.NotFound);
             Assert.AreEqual(1, plan.AlreadyImported);
+
+            var (missingCount, unavailableCount) = WallpaperRelocation.CountMissing([imported, Old("absent.mp4")], CancellationToken.None);
+            Assert.AreEqual(1, missingCount);
+            Assert.AreEqual(0, unavailableCount);
+            var validOnly = WallpaperRelocation.CountMissing([imported], CancellationToken.None);
+            Assert.AreEqual((0, 0), validOnly);
         }
         finally { workspace.Delete(recursive: true); }
     }

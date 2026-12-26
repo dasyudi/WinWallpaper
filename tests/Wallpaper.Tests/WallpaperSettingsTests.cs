@@ -8,7 +8,9 @@ public sealed class WallpaperSettingsTests
 {
     private static CoreState Snapshot => new() { Version = CoreClient.ExpectedVersion, Protocol = CoreClient.ExpectedProtocol, ProcessId = 42,
         Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\b.mp4"], Active = @"C:\wallpapers\a.mp4",
-        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100 }, new() { Fit = 2, Muted = false, Volume = 45 }] };
+        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100 }, new() { Fit = 2, Muted = false, Volume = 45 }],
+        Folders = [new() { Path = @"C:\wallpapers", Available = true, ImageCount = 0, VideoCount = 2 }],
+        StandaloneFiles = [@"C:\wallpapers\a.mp4"] };
 
     [TestMethod]
     public void PerWallpaperSettingsRemainPairedWithTheirVideoPaths()
@@ -20,6 +22,8 @@ public sealed class WallpaperSettingsTests
         Assert.AreEqual(2, state.VideoSettings[1].Fit);
         Assert.IsFalse(state.VideoSettings[1].Muted);
         Assert.AreEqual(45, state.VideoSettings[1].Volume);
+        Assert.HasCount(1, state.Folders);
+        Assert.HasCount(1, state.StandaloneFiles);
     }
 
     [TestMethod]
@@ -32,6 +36,14 @@ public sealed class WallpaperSettingsTests
             Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { VideoSettings = settings }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Volume = 101 }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\A.mp4"] }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with
+        {
+            Folders = [new() { Path = @"C:\a", Available = true }, new() { Path = @"c:\a\", Available = true }]
+        }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with
+        {
+            Folders = [new() { Path = @"relative\dir", Available = true }]
+        }, 42));
     }
 
     [TestMethod]
