@@ -94,27 +94,29 @@ public sealed partial class MainWindow
             var droppedFolder = await StorageFolder.GetFolderFromPathAsync(options.DataDirectory);
             var dropData = new DataPackage();
             dropData.SetStorageItems([droppedFolder, droppedDocument]);
-            Expect(SelectImportPaths(await dropData.GetView().GetStorageItemsAsync()).Paths.Length == 0,
-                "folder and non-video file yield no paths to import");
+            var folderOnlyDrop = SelectImportPaths(await dropData.GetView().GetStorageItemsAsync());
+            Expect(folderOnlyDrop.Paths.Length == 0 && folderOnlyDrop.FolderPaths.Length == 1,
+                "dropping a folder selects it as a folder source while ignoring unsupported files");
             dropData.SetStorageItems([droppedFolder, droppedDocument, droppedVideo]);
             var drop = SelectImportPaths(await dropData.GetView().GetStorageItemsAsync());
-            Expect(Root.AllowDrop && drop.Paths.SequenceEqual([options.Video], StringComparer.OrdinalIgnoreCase),
-                "window accepts drops and a mixed storage selection yields only the video");
-            await ImportAsync(drop);
+            Expect(Root.AllowDrop && drop.Paths.SequenceEqual([options.Video], StringComparer.OrdinalIgnoreCase) &&
+                drop.FolderPaths.Length == 1,
+                "window accepts drops of both folders and media files");
+            await ImportAsync(new(drop.Paths, [], drop.Unsupported, drop.Unavailable, drop.OverLimit));
             await AwaitState(value => value.Running && value.PendingVideo.Length == 0 &&
                 (value.Status.StartsWith("正在播放", StringComparison.Ordinal) ||
                  value.Status.StartsWith("已自动暂停", StringComparison.Ordinal)));
             Expect(videos.Count == 1 && PauseButton.IsEnabled && CurrentTitle.Text == Path.GetFileNameWithoutExtension(options.Video),
                 "first single import applies the video after playback is ready");
-            Expect(ImportBar.IsOpen && ImportBar.Title.Contains("跳过 2 个", StringComparison.Ordinal) &&
-                ImportBar.Message.Contains("文件夹", StringComparison.Ordinal), "import counts unsupported files and folders and keeps feedback across refreshes");
+            Expect(ImportBar.IsOpen && ImportBar.Title.Contains("跳过 1 个", StringComparison.Ordinal),
+                "import counts unsupported files and keeps feedback across refreshes");
             ApplyState(await core.SendAsync("coverage", "0"));
             var broken = Path.Combine(options.DataDirectory, "corrupt.mp4");
             var missing = Path.Combine(options.DataDirectory, "original-location.mp4");
             var relocated = Path.Combine(options.DataDirectory, "new-location.mp4");
             await File.WriteAllTextAsync(broken, "not a video");
             File.Copy(options.Video, missing);
-            await ImportAsync(new([broken, missing, options.Video], 0, 0, 0, 0));
+            await ImportAsync(new([broken, missing, options.Video], [], 0, 0, 0));
             Expect(state.Active == options.Video && state.PendingVideo.Length == 0 && videos.Count == 3 &&
                 state.Import.Added == 2 && state.Import.Duplicate == 1,
                 "subsequent batch imports keep the current wallpaper and count duplicates");

@@ -32,25 +32,42 @@ void App::PublishStatus() {
         << ",\"ErrorVideoMissing\":" << (hasVideoError && failedVideoMissing_ ? "true" : "false")
         << ",\"Import\":{\"Added\":" << importResult_.added << ",\"Duplicate\":" << importResult_.duplicate
         << ",\"Unavailable\":" << importResult_.unavailable << ",\"Invalid\":" << importResult_.invalid
-        << ",\"Full\":" << importResult_.full << '}'
+        << ",\"Full\":" << importResult_.full << ",\"FoldersAdded\":" << importResult_.foldersAdded << '}'
         << ",\"Running\":" << (wallpaper_ || autoUnloaded_ ? "true" : "false")
         << ",\"ResourcesReleased\":" << (autoUnloaded_ ? "true" : "false")
         << ",\"ManualPaused\":" << (policy_.manual ? "true" : "false")
         << ",\"Muted\":" << (preferences.mute ? "true" : "false")
+        << ",\"Volume\":" << std::clamp(preferences.volume, 0, 100)
         << ",\"PauseFullscreen\":" << (settings_.pauseFullscreen ? "true" : "false")
         << ",\"ReleaseOnCover\":" << (settings_.releaseOnCover ? "true" : "false")
         << ",\"Startup\":" << (startup != StartupState::Disabled ? "true" : "false")
         << ",\"StartupNeedsUpdate\":" << (startup == StartupState::NeedsUpdate ? "true" : "false")
         << ",\"Fit\":" << static_cast<int>(preferences.fit) << ",\"Videos\":[";
+    for (size_t i = 0; i < resolvedVideos_.size(); ++i) {
+        if (i) output << ',';
+        output << JsonString(resolvedVideos_[i].wstring());
+    }
+    output << "],\"VideoSettings\":[";
+    for (size_t i = 0; i < resolvedVideos_.size(); ++i) {
+        if (i) output << ',';
+        const auto item = settings_.PreferencesFor(resolvedVideos_[i]);
+        output << "{\"Muted\":" << (item.mute ? "true" : "false")
+            << ",\"Fit\":" << static_cast<int>(item.fit)
+            << ",\"Volume\":" << std::clamp(item.volume, 0, 100) << '}';
+    }
+    output << "],\"Folders\":[";
+    for (size_t i = 0; i < folderStatuses_.size(); ++i) {
+        if (i) output << ',';
+        const auto& folder = folderStatuses_[i];
+        output << "{\"Path\":" << JsonString(folder.path.wstring())
+            << ",\"Available\":" << (folder.available ? "true" : "false")
+            << ",\"ImageCount\":" << folder.imageCount
+            << ",\"VideoCount\":" << folder.videoCount << '}';
+    }
+    output << "],\"StandaloneFiles\":[";
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
         if (i) output << ',';
         output << JsonString(settings_.videos[i].wstring());
-    }
-    output << "],\"VideoSettings\":[";
-    for (size_t i = 0; i < settings_.videos.size(); ++i) {
-        if (i) output << ',';
-        const auto item = settings_.PreferencesFor(settings_.videos[i]);
-        output << "{\"Muted\":" << (item.mute ? "true" : "false") << ",\"Fit\":" << static_cast<int>(item.fit) << '}';
     }
     output << "]}";
     const auto snapshot = output.str();
@@ -69,10 +86,19 @@ bool App::ReceiveCommand(const std::wstring& text) {
         for (const auto& path : command.arguments) paths.emplace_back(path);
         Import(paths); break;
     }
+    case CommandKind::AddFolders: {
+        std::vector<fs::path> folders;
+        for (const auto& folder : command.arguments) folders.emplace_back(folder);
+        AddFolders(folders); break;
+    }
+    case CommandKind::RemoveFolder:
+        RemoveFolder(argument()); break;
+    case CommandKind::Rescan:
+        RebuildLibrary(); break;
     case CommandKind::Apply: {
         const auto path = NormalizeWallpaperPath(argument());
-        const auto found = std::find_if(settings_.videos.begin(), settings_.videos.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
-        if (found == settings_.videos.end()) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
+        const auto found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        if (found == resolvedVideos_.end()) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
         accepted = Apply(*found); break;
     }
     case CommandKind::Remove: {
@@ -83,9 +109,16 @@ bool App::ReceiveCommand(const std::wstring& text) {
         if (removingActive) next.active.clear();
         if (removingActive && pendingVideo_.empty()) next.manualPaused = false;
         std::erase_if(next.videos, [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        const bool underFolder = std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(path, folder); });
+        if (underFolder && std::none_of(next.excluded.begin(), next.excluded.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, path); })) {
+            next.excluded.push_back(path);
+        }
         next.ForgetPreferences(path);
         next.Save(dataDirectory_);
         settings_ = std::move(next);
+        RebuildLibrary();
         if (removingActive) DiscardRetainedWallpaper();
         if (removingPending) {
             const bool restored = RestoreRetainedWallpaper();
@@ -126,14 +159,17 @@ bool App::ReceiveCommand(const std::wstring& text) {
         SetWallpaperPreferences(PlaybackPath(), preferences); break;
     }
     case CommandKind::VideoMute:
-    case CommandKind::VideoFit: {
+    case CommandKind::VideoFit:
+    case CommandKind::VideoVolume: {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
             if (IsImage(path)) break;
             preferences.mute = command.arguments[1] == L"1";
-        }
-        else preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
+        } else if (command.kind == CommandKind::VideoVolume) {
+            if (IsImage(path)) break;
+            preferences.volume = std::stoi(command.arguments[1]);
+        } else preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         SetWallpaperPreferences(path, preferences); break;
     }
     case CommandKind::Fullscreen:
@@ -157,18 +193,33 @@ bool App::ReceiveCommand(const std::wstring& text) {
     return accepted;
 }
 void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences) {
+    const auto normalized = NormalizeWallpaperPath(path);
+    const bool inVideos = std::any_of(settings_.videos.begin(), settings_.videos.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, normalized); });
+    if (!inVideos && !InLibrary(normalized))
+        throw Failure(L"壁纸已从壁纸库移除", E_INVALIDARG);
     auto next = settings_;
-    next.SetPreferences(path, preferences);
+    next.SetPreferences(normalized, preferences, false);
     Player* target = nullptr;
-    if (SameVideoPath(PlaybackPath(), path)) target = player_.get();
-    else if (HasRetainedWallpaper() && SameVideoPath(settings_.active, path)) target = retained_.player.get();
+    if (SameVideoPath(PlaybackPath(), normalized)) target = player_.get();
+    else if (HasRetainedWallpaper() && SameVideoPath(settings_.active, normalized)) target = retained_.player.get();
     const bool mutedWhileLoading = target == player_.get() && retained_.player && !pendingVideo_.empty();
-    const auto previous = settings_.PreferencesFor(path);
+    const auto previous = settings_.PreferencesFor(normalized);
     try {
-        if (target) { target->SetFit(preferences.fit); target->SetMuted(mutedWhileLoading || preferences.mute); }
+        if (target) {
+            target->SetFit(preferences.fit);
+            target->SetMuted(mutedWhileLoading || preferences.mute);
+            target->SetVolume(preferences.volume);
+        }
         next.Save(dataDirectory_);
     } catch (...) {
-        if (target) { try { target->SetFit(previous.fit); target->SetMuted(mutedWhileLoading || previous.mute); } catch (...) {} }
+        if (target) {
+            try {
+                target->SetFit(previous.fit);
+                target->SetMuted(mutedWhileLoading || previous.mute);
+                target->SetVolume(previous.volume);
+            } catch (...) {}
+        }
         throw;
     }
     settings_ = std::move(next);
@@ -215,6 +266,7 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
     }
     next.Save(dataDirectory_);
     settings_ = std::move(next);
+    RebuildLibrary();
     if (replacingActive) DiscardRetainedWallpaper();
     const bool retryFailed = pendingVideo_.empty() && failedVideoMissing_ && !failedReplacement.empty();
     if (!failedReplacement.empty()) { failedVideo_.clear(); lastError_.clear(); failedVideoMissing_ = false; }

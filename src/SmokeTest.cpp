@@ -822,6 +822,62 @@ int RunSettingsTest(const fs::path& directory) {
         DeleteDC(dc);
         imagePlayer.Close();
         Expect(!imagePlayer.IsImage() && !imagePlayer.IsReady(), "closing the static wallpaper releases the decoded image");
+
+        // Folder sources, exclusions, rescan, and per-video volume.
+        app.ReceiveCommand(L"video-volume\n" + first.wstring() + L"\n50");
+        Expect(app.settings_.PreferencesFor(first).volume == 50 &&
+            Settings::Load(data).PreferencesFor(first).volume == 50, "per-video volume persists independently");
+        Expect(Rejected(L"video-volume\n" + first.wstring() + L"\n101") &&
+            Rejected(L"video-volume\n" + first.wstring() + L"\n-1") &&
+            Rejected(L"video-volume\n" + first.wstring() + L"\nabc"), "out-of-range or non-numeric volume values are rejected");
+        const auto folderA = data / L"sourceA";
+        const auto folderSub = folderA / L"nested";
+        const auto folderB = data / L"sourceB";
+        fs::create_directories(folderSub);
+        fs::create_directories(folderB);
+        const auto folderImg = folderA / L"folder-pic.bmp";
+        const auto folderVid = folderSub / L"folder-vid.mp4";
+        const auto folderVidB = folderB / L"other-vid.mp4";
+        fs::copy_file(image, folderImg, fs::copy_options::overwrite_existing);
+        { std::ofstream file(folderVid, std::ios::binary); }
+        { std::ofstream file(folderVidB, std::ios::binary); }
+        app.Import({folderImg});
+        app.ReceiveCommand(L"video-fit\n" + folderImg.wstring() + L"\n2");
+        Expect(app.ReceiveCommand(L"add-folders\n" + folderA.wstring() + L"\n" + folderB.wstring()),
+            "adding multiple folders succeeds");
+        Expect(app.importResult_.foldersAdded == 2 && app.folderStatuses_.size() == 2 &&
+            app.folderStatuses_[0].imageCount == 1 && app.folderStatuses_[0].videoCount == 1 &&
+            app.folderStatuses_[1].videoCount == 1, "folders recursively discover images and videos");
+        Expect(std::none_of(app.settings_.videos.begin(), app.settings_.videos.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, folderImg); }) &&
+            app.settings_.PreferencesFor(folderImg).fit == FitMode::Stretch,
+            "adding a folder absorbs standalone files inside it while preserving their preferences");
+        app.ReceiveCommand(L"video-volume\n" + folderVid.wstring() + L"\n25");
+        auto reloadedFolders = Settings::Load(data);
+        Expect(reloadedFolders.folders.size() == 2 &&
+            reloadedFolders.PreferencesFor(folderImg).fit == FitMode::Stretch &&
+            reloadedFolders.PreferencesFor(folderVid).volume == 25,
+            "folder sources and folder-item preferences persist across reload");
+        app.ReceiveCommand(L"remove\n" + folderVid.wstring());
+        Expect(!app.InLibrary(folderVid) && Settings::Load(data).excluded.size() == 1,
+            "removing a folder-owned wallpaper excludes it from rescans");
+        app.Import({folderVid});
+        Expect(app.InLibrary(folderVid) && Settings::Load(data).excluded.empty(),
+            "re-importing an excluded folder wallpaper restores it");
+        const auto addedLater = folderB / L"later.png";
+        fs::copy_file(image, addedLater, fs::copy_options::overwrite_existing);
+        app.ReceiveCommand(L"rescan");
+        Expect(app.InLibrary(addedLater) && app.folderStatuses_[1].imageCount == 1,
+            "rescan discovers files added later to watched folders");
+        app.ReceiveCommand(L"remove-folder\n" + folderA.wstring());
+        Expect(app.settings_.folders.size() == 1 && !app.InLibrary(folderImg) && !app.InLibrary(folderVid),
+            "removing a folder removes its discovered entries from the library");
+        app.settings_.manualPaused = true;
+        app.policy_.manual = true;
+        app.pendingVideo_ = image;
+        app.CommitWallpaper();
+        Expect(!app.policy_.manual && !app.settings_.manualPaused,
+            "committing a static image clears stale manual pause");
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;

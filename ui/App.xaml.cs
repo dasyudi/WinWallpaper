@@ -36,7 +36,7 @@ public partial class App : Application
             if (!first)
             {
                 var existing = FindWindow("WinUIDesktopWin32WindowClass", "WinWallpaper");
-                if (existing != 0) { ShowWindow(existing, 9); SetForegroundWindow(existing); }
+                if (existing != 0) { ShowWindow(existing, IsIconic(existing) ? 9 : 5); SetForegroundWindow(existing); }
                 Exit();
                 return;
             }
@@ -47,5 +47,6 @@ public partial class App : Application
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindow(string className, string title);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
 }

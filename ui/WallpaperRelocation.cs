@@ -4,6 +4,24 @@ internal sealed record RelocationPlan(string[] Arguments, int Ambiguous, int Not
 
 internal static class WallpaperRelocation
 {
+    internal static (int Missing, int Unavailable) CountMissing(string[] library, CancellationToken token)
+    {
+        int missing = 0, unavailable = 0;
+        foreach (var path in library)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) ++missing;
+            }
+            catch (FileNotFoundException) { ++missing; }
+            catch (DirectoryNotFoundException) { ++missing; }
+            catch (UnauthorizedAccessException) { ++unavailable; }
+            catch (IOException) { ++unavailable; }
+        }
+        return (missing, unavailable);
+    }
+
     internal static RelocationPlan Scan(string root, string[] library, CancellationToken token)
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
@@ -30,7 +48,7 @@ internal static class WallpaperRelocation
         if (matches.Count > 0)
         {
             var options = new EnumerationOptions { RecurseSubdirectories = true,
-                AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+                AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
             foreach (var path in Directory.EnumerateFiles(root, "*", options))
             {
                 token.ThrowIfCancellationRequested();

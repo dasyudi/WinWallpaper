@@ -20,6 +20,29 @@ HICON MakeIcon() {
     Check(LoadIconMetric(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), LIM_SMALL, &icon), L"加载应用图标失败");
     return icon;
 }
+void EnableDarkMenus(bool flushOnly = false) {
+    static HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!uxtheme) return;
+    using SetPreferredAppModeFn = int(WINAPI*)(int);
+    using FlushMenuThemesFn = void(WINAPI*)();
+    if (!flushOnly) {
+        if (auto setMode = reinterpret_cast<SetPreferredAppModeFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(135))))
+            setMode(1); // AllowDark
+    }
+    if (auto flush = reinterpret_cast<FlushMenuThemesFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(136))))
+        flush();
+}
+std::wstring TruncateText(std::wstring text, size_t maxLength) {
+    if (text.size() <= maxLength) return text;
+    if (maxLength <= 1) return L"…";
+    text.resize(maxLength - 1);
+    text.push_back(L'…');
+    return text;
+}
+bool IsReparsePoint(const fs::path& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
 void CloseWallpaperWindow(HWND& window) {
     const auto handle = std::exchange(window, nullptr);
     if (handle && GetWindowThreadProcessId(handle, nullptr) == GetCurrentThreadId()) {
@@ -32,6 +55,7 @@ App::App(Options options) : options_(std::move(options)) {
     dataDirectory_ = options_.smoke ? options_.reportDirectory / L"data" :
         options_.dataDirectory.empty() ? DefaultDataDirectory() : options_.dataDirectory;
     settings_ = options_.smoke ? Settings{} : Settings::Load(dataDirectory_);
+    RebuildLibrary();
     policy_.manual = settings_.manualPaused;
     policy_.pauseFullscreen = settings_.pauseFullscreen;
     icon_ = MakeIcon();
@@ -55,6 +79,7 @@ void App::RegisterClasses() {
 }
 int App::Run() {
     RegisterClasses();
+    if (!options_.smoke && !options_.testSession) EnableDarkMenus(false);
     const auto controllerClass = options_.smoke ? L"Wallpaper.Controller.Smoke" : options_.testSession ? L"Wallpaper.Controller.UITest" : ControllerClass;
     controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, controllerClass, AppName, WS_POPUP,
         0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), this);
@@ -120,30 +145,190 @@ std::wstring App::Status() const {
     }
 }
 void App::UpdateUi() { UpdateTray(); }
+bool App::InLibrary(const fs::path& path) const {
+    return std::any_of(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+}
+void App::RebuildLibrary() {
+    std::vector<fs::path> resolved;
+    std::vector<FolderSourceStatus> statuses;
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    for (const auto& entry : settings_.videos) {
+        if (!contains(resolved, entry) && resolved.size() < MaxVideos)
+            resolved.push_back(entry);
+    }
+    for (const auto& folder : settings_.folders) {
+        FolderSourceStatus status{folder, false, 0, 0};
+        if (IsDirectory(folder) && !IsReparsePoint(folder)) {
+            status.available = true;
+            std::vector<fs::path> found;
+            std::error_code ec;
+            fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec);
+            const fs::recursive_directory_iterator end;
+            while (!ec && it != end) {
+                const auto& entry = *it;
+                std::error_code itemEc;
+                const bool isDir = entry.is_directory(itemEc);
+                if (!itemEc && isDir) {
+                    if (entry.is_symlink(itemEc) || IsReparsePoint(entry.path()))
+                        it.disable_recursion_pending();
+                } else if (!itemEc && entry.is_regular_file(itemEc)) {
+                    const auto& candidate = entry.path();
+                    if (IsImage(candidate) || IsVideo(candidate)) {
+                        try {
+                            found.push_back(NormalizeWallpaperPath(candidate));
+                        } catch (const Failure&) {}
+                    }
+                }
+                it.increment(ec);
+                if (ec) {
+                    ec.clear();
+                    break;
+                }
+            }
+            std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) {
+                return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+            });
+            for (const auto& file : found) {
+                if (contains(settings_.excluded, file)) continue;
+                if (IsImage(file)) ++status.imageCount;
+                else ++status.videoCount;
+                if (!contains(resolved, file) && resolved.size() < MaxVideos)
+                    resolved.push_back(file);
+            }
+        }
+        statuses.push_back(std::move(status));
+    }
+    resolvedVideos_ = std::move(resolved);
+    folderStatuses_ = std::move(statuses);
+}
 void App::Import(const std::vector<fs::path>& paths) {
     auto next = settings_;
+    const bool wasEmpty = resolvedVideos_.empty();
     ImportResult result;
+    std::vector<fs::path> seen = resolvedVideos_;
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    fs::path firstAdded;
     for (const auto& path : paths) {
         fs::path absolute;
         try { absolute = NormalizeWallpaperPath(path); } catch (const Failure&) { ++result.invalid; continue; }
         if (!IsFile(absolute)) { ++result.unavailable; continue; }
-        if (std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& video) { return SameVideoPath(video, absolute); })) {
+        const auto excludedIt = std::find_if(next.excluded.begin(), next.excluded.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, absolute); });
+        const bool underFolder = std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(absolute, folder); });
+        if (contains(seen, absolute)) {
             ++result.duplicate;
-        } else if (next.videos.size() >= MaxVideos) {
+        } else if (seen.size() >= MaxVideos) {
             ++result.full;
+        } else if (excludedIt != next.excluded.end() && underFolder) {
+            next.excluded.erase(excludedIt);
+            seen.push_back(absolute);
+            if (firstAdded.empty()) firstAdded = absolute;
+            ++result.added;
+        } else if (underFolder) {
+            seen.push_back(absolute);
+            if (firstAdded.empty()) firstAdded = absolute;
+            ++result.added;
         } else {
             next.videos.push_back(absolute);
-            next.SetPreferences(absolute, {});
+            next.SetPreferences(absolute, {}, false);
+            seen.push_back(absolute);
+            if (firstAdded.empty()) firstAdded = absolute;
             ++result.added;
         }
     }
-    const bool firstWallpaper = settings_.videos.empty() && paths.size() == 1 && result.added == 1;
+    const bool firstWallpaper = wasEmpty && paths.size() == 1 && result.added == 1 && !firstAdded.empty();
     if (result.added) {
         next.Save(dataDirectory_);
         settings_ = std::move(next);
+        RebuildLibrary();
     }
     importResult_ = result;
-    if (firstWallpaper) Apply(settings_.videos.front());
+    if (firstWallpaper) Apply(firstAdded);
+}
+void App::AddFolders(const std::vector<fs::path>& folders) {
+    auto next = settings_;
+    const auto previous = resolvedVideos_;
+    const bool wasEmpty = previous.empty();
+    ImportResult result;
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    for (const auto& folderPath : folders) {
+        fs::path normalized;
+        try { normalized = NormalizeFolderPath(folderPath); } catch (const Failure&) { ++result.invalid; continue; }
+        if (!IsDirectory(normalized)) { ++result.unavailable; continue; }
+        if (contains(next.folders, normalized)) { ++result.duplicate; continue; }
+        if (next.folders.size() >= MaxFolders) { ++result.full; continue; }
+        next.folders.push_back(normalized);
+        std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
+        std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
+        ++result.foldersAdded;
+    }
+    if (result.foldersAdded) {
+        next.Save(dataDirectory_);
+        settings_ = std::move(next);
+        RebuildLibrary();
+        for (const auto& path : resolvedVideos_) {
+            if (!contains(previous, path)) ++result.added;
+        }
+    }
+    importResult_ = result;
+    if (wasEmpty && resolvedVideos_.size() == 1) Apply(resolvedVideos_.front());
+}
+void App::RemoveFolder(const fs::path& folder) {
+    const auto normalized = NormalizeFolderPath(folder);
+    auto next = settings_;
+    const auto found = std::find_if(next.folders.begin(), next.folders.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, normalized); });
+    if (found == next.folders.end()) throw Failure(L"未找到该壁纸文件夹", E_INVALIDARG);
+    const auto previous = resolvedVideos_;
+    next.folders.erase(found);
+    std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
+    const auto oldSettings = settings_;
+    const auto oldResolved = resolvedVideos_;
+    const auto oldStatuses = folderStatuses_;
+    settings_ = next;
+    RebuildLibrary();
+    const bool activeRemoved = !next.active.empty() && !InLibrary(next.active);
+    const bool pendingRemoved = !pendingVideo_.empty() && !InLibrary(pendingVideo_);
+    if (activeRemoved) {
+        next.active.clear();
+        if (pendingVideo_.empty()) next.manualPaused = false;
+    }
+    for (const auto& entry : previous) {
+        if (!InLibrary(entry)) next.ForgetPreferences(entry);
+    }
+    try {
+        next.Save(dataDirectory_);
+    } catch (...) {
+        settings_ = oldSettings;
+        resolvedVideos_ = oldResolved;
+        folderStatuses_ = oldStatuses;
+        throw;
+    }
+    settings_ = std::move(next);
+    if (activeRemoved) DiscardRetainedWallpaper();
+    if (pendingRemoved) {
+        const bool restored = RestoreRetainedWallpaper();
+        pendingVideo_.clear();
+        if (restored) RefreshPolicy();
+        else {
+            Stop(false);
+            if (!settings_.active.empty()) Apply(settings_.active);
+        }
+    } else if (activeRemoved && pendingVideo_.empty()) {
+        Stop(false);
+        policy_.manual = settings_.manualPaused;
+    }
+    if (!failedVideo_.empty() && !InLibrary(failedVideo_)) {
+        failedVideo_.clear();
+        lastError_.clear();
+    }
 }
 bool App::Apply(const fs::path& path) { return ApplyWallpaper(path, nullptr); }
 bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
@@ -199,11 +384,15 @@ void App::OpenWallpaperOn(const DesktopTarget& target) {
         AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
         generation_ = ++lastGeneration_;
         const auto preferences = settings_.PreferencesFor(path);
-        player_->Open(wallpaper_, controller_, generation_, path, HasRetainedWallpaper() || preferences.mute, preferences.fit);
+        player_->Open(wallpaper_, controller_, generation_, path, HasRetainedWallpaper() || preferences.mute, preferences.fit, preferences.volume);
         player_->SetPaused(currentReason_ != PauseReason::None);
         if (player_->IsImage()) {
-            UpdateWindow(wallpaper_);
-            CommitWallpaper();
+            if (player_->IsReady()) {
+                UpdateWindow(wallpaper_);
+                CommitWallpaper();
+            } else if (!pendingVideo_.empty()) {
+                playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
+            }
         } else if (!pendingVideo_.empty()) playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
     } catch (...) { CloseLoadedWallpaper(); throw; }
 }
@@ -240,7 +429,14 @@ void App::CommitWallpaper() {
     if (pendingVideo_.empty()) return;
     auto next = settings_;
     next.active = pendingVideo_;
-    player_->SetMuted(next.PreferencesFor(next.active).mute);
+    if (IsImage(next.active)) {
+        next.manualPaused = false;
+        policy_.manual = false;
+    } else {
+        const auto prefs = next.PreferencesFor(next.active);
+        player_->SetMuted(prefs.mute);
+        player_->SetVolume(prefs.volume);
+    }
     next.Save(dataDirectory_);
     settings_ = std::move(next);
     pendingVideo_.clear();
@@ -317,7 +513,9 @@ void App::ShowFailure(const Failure& error, bool notify, const fs::path& video) 
     failedVideo_ = video;
     failedVideoMissing_ = error.code == MissingWallpaper;
     lastError_ = error.message + L"（" + Hex(error.code) + L"）";
-    if (notify && !options_.smoke && !options_.testSession) Balloon(lastError_, true);
+    HWND ui = Library();
+    const bool uiVisible = ui && IsWindowVisible(ui) && !IsIconic(ui);
+    if (notify && !options_.smoke && !options_.testSession && !uiVisible) Balloon(lastError_, true);
     UpdateUi();
 }
 void App::HandleFailure(const Failure& error, bool command) {
@@ -348,8 +546,12 @@ void App::AddTray() {
 }
 void App::UpdateTray() {
     if (!tray_.hWnd) return;
-    const auto text = std::wstring(AppName) + L" · " + (autoUnloaded_ ? L"资源已释放" :
-        wallpaper_ ? currentReason_ == PauseReason::None ? (player_->IsImage() ? L"正在显示" : L"正在播放") : L"已暂停" : L"未运行");
+    const auto stateText = autoUnloaded_ ? L"资源已释放" :
+        wallpaper_ ? currentReason_ == PauseReason::None ? (player_->IsImage() ? L"正在显示" : L"正在播放") : L"已暂停" : L"未运行";
+    const auto& current = PlaybackPath();
+    auto text = std::wstring(AppName) + L" · " + stateText;
+    if (!current.empty()) text += L" · " + current.stem().wstring();
+    text = TruncateText(std::move(text), ARRAYSIZE(tray_.szTip) - 1);
     if (std::wstring(tray_.szTip) == text) return;
     StringCchCopyW(tray_.szTip, ARRAYSIZE(tray_.szTip), text.c_str()); tray_.uFlags = NIF_TIP; Shell_NotifyIconW(NIM_MODIFY, &tray_);
 }
@@ -360,7 +562,16 @@ void App::Balloon(const std::wstring& message, bool error) {
     tray_.dwInfoFlags = error ? NIIF_WARNING : NIIF_INFO; Shell_NotifyIconW(NIM_MODIFY, &tray_);
 }
 void App::TrayMenu() {
+    if (!options_.smoke && !options_.testSession) EnableDarkMenus(true);
     HMENU menu = CreatePopupMenu();
+    const auto& current = PlaybackPath();
+    if (!current.empty()) {
+        const auto brief = autoUnloaded_ ? L"资源已释放" :
+            currentReason_ == PauseReason::None ? (IsImage(current) ? L"正在显示" : L"正在播放") : L"已暂停";
+        const auto header = TruncateText(current.stem().wstring(), 32) + L" · " + brief;
+        AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, header.c_str());
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     AppendMenuW(menu, MF_STRING, IdLibrary, L"打开 WinWallpaper");
     if (!IsImage(PlaybackPath()))
         AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdPause, policy_.manual ? L"恢复播放" : L"暂停播放");
@@ -468,6 +679,23 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         } else UpdateUi();
         return 0;
     }
+    case MsgImageReady: {
+        if (wparam != generation_) return 0;
+        try {
+            player_->FinishImageDecode();
+            if (failedVideo_.empty()) lastError_.clear();
+            if (wallpaper_) { InvalidateRect(wallpaper_, nullptr, FALSE); UpdateWindow(wallpaper_); }
+            CommitWallpaper();
+            RefreshPolicy();
+            UpdateUi();
+        } catch (const Failure& decodeError) {
+            FailPlayback(decodeError);
+        }
+        return 0;
+    }
+    case WM_SETTINGCHANGE:
+        if (!options_.smoke && !options_.testSession) EnableDarkMenus(true);
+        return 0;
     case MsgTray:
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP) TrayMenu();
         else if (LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) ShowLibrary(); return 0;

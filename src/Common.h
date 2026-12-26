@@ -17,7 +17,7 @@ inline constexpr wchar_t AppName[] = L"WinWallpaper";
 inline constexpr wchar_t ControllerClass[] = L"Wallpaper.Controller";
 inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";
-inline constexpr wchar_t Version[] = L"0.1.0";
+inline constexpr wchar_t Version[] = L"0.2.0-beta.1";
 inline constexpr UINT MsgMedia = WM_APP + 1;
 inline constexpr UINT MsgTray = WM_APP + 2;
 inline constexpr UINT MsgWallpaperLost = WM_APP + 3;
@@ -26,6 +26,7 @@ inline constexpr UINT MsgPause = WM_APP + 5;
 inline constexpr UINT MsgResume = WM_APP + 6;
 inline constexpr UINT MsgQuit = WM_APP + 7;
 inline constexpr UINT MsgSnapshot = WM_APP + 8;
+inline constexpr UINT MsgImageReady = WM_APP + 9;
 inline constexpr ULONG_PTR CopyDataTag = 0x514A0002;
 
 inline std::wstring Hex(HRESULT hr) {
@@ -77,5 +78,9 @@ inline bool IsImage(const fs::path& path) {
 inline bool IsFile(const fs::path& path) {
     std::error_code ec;
     return fs::is_regular_file(path, ec);
+}
+inline bool IsDirectory(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_directory(path, ec);
 }
 }
