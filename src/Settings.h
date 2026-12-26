@@ -5,8 +5,9 @@ namespace qj {
 enum class FitMode { Fill, Fit, Stretch };
 struct WallpaperPreferences {
     bool mute{true};
-    FitMode fit{FitMode::Fill};
     int volume{100};
+    FitMode fit{FitMode::Fill};
+    bool AudioEnabled() const { return !mute && volume > 0; }
 };
 struct WallpaperOptions {
     fs::path path;
@@ -19,12 +20,14 @@ struct Settings {
     fs::path active;
     // Retained only as migration defaults for settings from older versions.
     bool mute{true};
+    int volume{100};
     bool pauseFullscreen{true};
     bool releaseOnCover{};
     bool manualPaused{};
     FitMode fit{FitMode::Fill};
     std::vector<WallpaperOptions> wallpaperOptions;
     WallpaperPreferences PreferencesFor(const fs::path& path) const;
+    WallpaperPreferences PreferencesAt(size_t index) const;
     void SetPreferences(const fs::path& path, WallpaperPreferences preferences, bool requireInVideos = true);
     void ForgetPreferences(const fs::path& path);
     static Settings Load(const fs::path& directory);

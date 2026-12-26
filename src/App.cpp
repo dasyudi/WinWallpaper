@@ -50,6 +50,33 @@ void CloseWallpaperWindow(HWND& window) {
         DestroyWindow(handle);
     }
 }
+std::atomic<HWND> g_winEventController{nullptr};
+std::atomic<bool> g_coverageCheckPending{false};
+
+bool SameExecutableWindow(HWND window, const fs::path& expectedExecutable) {
+    DWORD pid{};
+    if (!GetWindowThreadProcessId(window, &pid) || !pid) return false;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t stackBuffer[MAX_PATH]{};
+    DWORD length = ARRAYSIZE(stackBuffer);
+    BOOL ok = QueryFullProcessImageNameW(process, 0, stackBuffer, &length);
+    if (ok && length > 0) {
+        CloseHandle(process);
+        return SameVideoPath(fs::path(stackBuffer, stackBuffer + length).lexically_normal(), expectedExecutable);
+    }
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        CloseHandle(process);
+        return false;
+    }
+    std::wstring buffer(32768, L'\0');
+    length = static_cast<DWORD>(buffer.size());
+    ok = QueryFullProcessImageNameW(process, 0, buffer.data(), &length);
+    CloseHandle(process);
+    if (!ok || !length) return false;
+    buffer.resize(length);
+    return SameVideoPath(fs::path(buffer).lexically_normal(), expectedExecutable);
+}
 }
 App::App(Options options) : options_(std::move(options)) {
     dataDirectory_ = options_.smoke ? options_.reportDirectory / L"data" :
@@ -61,7 +88,9 @@ App::App(Options options) : options_(std::move(options)) {
     icon_ = MakeIcon();
 }
 App::~App() {
+    UpdateWinEventHooks(false);
     Stop(false);
+    if (policyTimerActive_ && controller_) KillTimer(controller_, PolicyTimer);
     if (tray_.hWnd) Shell_NotifyIconW(NIM_DELETE, &tray_);
     if (sessionPowerNotify_) UnregisterPowerSettingNotification(sessionPowerNotify_);
     if (controller_) { WTSUnRegisterSessionNotification(controller_); DestroyWindow(controller_); }
@@ -88,7 +117,6 @@ int App::Run() {
     if (!options_.smoke && !options_.testSession) AddTray();
     WTSRegisterSessionNotification(controller_, NOTIFY_FOR_THIS_SESSION);
     sessionPowerNotify_ = RegisterPowerSettingNotification(controller_, &GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
-    SetTimer(controller_, PolicyTimer, 1000, nullptr);
     if (options_.smoke) {
         smoke_ = std::make_unique<SmokeTest>(*this, options_.reportDirectory);
         SetTimer(controller_, TestTimer, 200, nullptr);
@@ -97,6 +125,7 @@ int App::Run() {
         RestoreSavedWallpaper();
         if (!options_.background && !options_.tray) ShowLibrary();
     }
+    UpdatePolicyTimer();
     MSG message{};
     int result{};
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
@@ -104,7 +133,19 @@ int App::Run() {
     return smoke_ ? smoke_->ExitCode() : static_cast<int>(message.wParam);
 }
 HWND App::Library() const {
-    return options_.smoke || options_.testSession ? nullptr : FindWindowW(L"WinUIDesktopWin32WindowClass", AppName);
+    if (options_.smoke || options_.testSession) return nullptr;
+    struct Search { fs::path executable; HWND match{}; } search{(ExePath().parent_path() / L"WinWallpaper.exe").lexically_normal()};
+    EnumWindows([](HWND window, LPARAM param) -> BOOL {
+        if (WindowClass(window) != L"WinUIDesktopWin32WindowClass") return TRUE;
+        wchar_t title[64]{};
+        GetWindowTextW(window, title, ARRAYSIZE(title));
+        if (std::wstring_view(title) != AppName) return TRUE;
+        auto& state = *reinterpret_cast<Search*>(param);
+        if (!SameExecutableWindow(window, state.executable)) return TRUE;
+        state.match = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.match;
 }
 void App::ShowLibrary() {
     if (HWND window = Library()) {
@@ -140,11 +181,16 @@ std::wstring App::Status() const {
     case PauseReason::Suspended: return L"已暂停 · 系统正在休眠";
     case PauseReason::Fullscreen: return L"已自动暂停 · 主屏有全屏应用";
     case PauseReason::WindowCovered: return L"已自动暂停 · 主屏被窗口覆盖";
-    default: return L"正在播放 · " + std::to_wstring(player_->Width()) + L" × " + std::to_wstring(player_->Height()) +
-        (settings_.PreferencesFor(PlaybackPath()).mute ? L" · 静音循环" : L" · 循环播放");
+    default: {
+        const auto prefs = settings_.PreferencesFor(PlaybackPath());
+        const auto audioSuffix = !prefs.AudioEnabled() ? L" · 静音循环" :
+            prefs.volume < 100 ? L" · 音量 " + std::to_wstring(prefs.volume) + L"% · 循环播放" :
+            L" · 循环播放";
+        return L"正在播放 · " + std::to_wstring(player_->Width()) + L" × " + std::to_wstring(player_->Height()) + audioSuffix;
+    }
     }
 }
-void App::UpdateUi() { UpdateTray(); }
+void App::UpdateUi() { statusDirty_ = true; UpdateTray(); }
 bool App::InLibrary(const fs::path& path) const {
     return std::any_of(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
 }
@@ -202,6 +248,7 @@ void App::RebuildLibrary() {
     }
     resolvedVideos_ = std::move(resolved);
     folderStatuses_ = std::move(statuses);
+    statusDirty_ = true;
 }
 void App::Import(const std::vector<fs::path>& paths) {
     auto next = settings_;
@@ -248,6 +295,7 @@ void App::Import(const std::vector<fs::path>& paths) {
         RebuildLibrary();
     }
     importResult_ = result;
+    statusDirty_ = true;
     if (firstWallpaper) Apply(firstAdded);
 }
 void App::AddFolders(const std::vector<fs::path>& folders) {
@@ -278,6 +326,7 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
         }
     }
     importResult_ = result;
+    statusDirty_ = true;
     if (wasEmpty && resolvedVideos_.size() == 1) Apply(resolvedVideos_.front());
 }
 void App::RemoveFolder(const fs::path& folder) {
@@ -312,12 +361,17 @@ void App::RemoveFolder(const fs::path& folder) {
         throw;
     }
     settings_ = std::move(next);
+    statusDirty_ = true;
     if (activeRemoved) DiscardRetainedWallpaper();
     if (pendingRemoved) {
         const bool restored = RestoreRetainedWallpaper();
         pendingVideo_.clear();
-        if (restored) RefreshPolicy();
-        else {
+        if (restored) {
+            const auto prefs = settings_.PreferencesFor(settings_.active);
+            if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+                ReloadAudioMode();
+            RefreshPolicy();
+        } else {
             Stop(false);
             if (!settings_.active.empty()) Apply(settings_.active);
         }
@@ -343,16 +397,24 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     if (SameVideoPath(pendingVideo_, requested) && (wallpaper_ || autoUnloaded_)) return true;
     if (alreadyActive && RestoreRetainedWallpaper()) {
         pendingVideo_.clear();
+        audioReloading_ = false;
+        const auto prefs = settings_.PreferencesFor(settings_.active);
+        if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+            ReloadAudioMode();
         RefreshPolicy();
         UpdateUi();
         return true;
     }
-    if (HasRetainedWallpaper()) CloseLoadedWallpaper();
+    if (audioReloading_) {
+        audioReloading_ = false;
+        CloseLoadedWallpaper();
+    } else if (HasRetainedWallpaper()) CloseLoadedWallpaper();
     else if (!alreadyActive && pendingVideo_.empty() && wallpaper_ && IsWindow(wallpaper_) && player_->IsReady())
         RetainCurrentWallpaper();
     else Stop(false);
     pendingVideo_ = alreadyActive ? fs::path{} : requested;
     recoveryAttempts_ = 0;
+    statusDirty_ = true;
     try {
         RefreshPolicy();
         if (!autoUnloaded_ && !wallpaper_) {
@@ -366,12 +428,12 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     UpdateUi();
     return true;
 }
-void App::OpenWallpaper() {
+void App::OpenWallpaper(double startTime) {
     const auto& path = PlaybackPath();
     if (!IsFile(path)) throw Failure(L"找不到原壁纸文件，请重新定位。", MissingWallpaper);
-    OpenWallpaperOn(FindDesktop());
+    OpenWallpaperOn(FindDesktop(), startTime);
 }
-void App::OpenWallpaperOn(const DesktopTarget& target) {
+void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
     const auto& path = PlaybackPath();
     const DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT |
         (IsImage(path) ? 0UL : WS_EX_NOREDIRECTIONBITMAP);
@@ -384,7 +446,10 @@ void App::OpenWallpaperOn(const DesktopTarget& target) {
         AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
         generation_ = ++lastGeneration_;
         const auto preferences = settings_.PreferencesFor(path);
-        player_->Open(wallpaper_, controller_, generation_, path, HasRetainedWallpaper() || preferences.mute, preferences.fit, preferences.volume);
+        const bool wantMute = !preferences.AudioEnabled();
+        const bool tempMute = HasRetainedWallpaper() && preferences.AudioEnabled();
+        player_->Open(wallpaper_, controller_, generation_, path, wantMute, preferences.fit,
+            preferences.volume, tempMute, startTime);
         player_->SetPaused(currentReason_ != PauseReason::None);
         if (player_->IsImage()) {
             if (player_->IsReady()) {
@@ -392,15 +457,50 @@ void App::OpenWallpaperOn(const DesktopTarget& target) {
                 CommitWallpaper();
             } else if (!pendingVideo_.empty()) {
                 playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
+                UpdatePolicyTimer();
             }
-        } else if (!pendingVideo_.empty()) playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
+        } else if (!pendingVideo_.empty() || audioReloading_) {
+            playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
+            UpdatePolicyTimer();
+        }
     } catch (...) { CloseLoadedWallpaper(); throw; }
+}
+void App::ReloadAudioMode() {
+    if (!wallpaper_ || player_->IsImage() || autoUnloaded_) return;
+    const auto& path = PlaybackPath();
+    if (path.empty() || !IsFile(path)) return;
+    const auto prefs = settings_.PreferencesFor(path);
+    if (player_->HasAudioPipeline() == prefs.AudioEnabled()) return;
+    if (player_->IsReady() && pendingVideo_.empty() && !audioReloading_) {
+        const double position = player_->Time();
+        try { player_->SetMuted(true); } catch (...) {}
+        RetainCurrentWallpaper();
+        audioReloading_ = true;
+        try {
+            OpenWallpaperOn(FindDesktop(), position);
+        } catch (const Failure& error) {
+            FailPlayback(error);
+        }
+    } else {
+        const double position = audioReloading_ && HasRetainedWallpaper() && retained_.player
+            ? retained_.player->Time() : 0.0;
+        const bool wasAudioReload = audioReloading_;
+        CloseLoadedWallpaper();
+        audioReloading_ = wasAudioReload;
+        try {
+            OpenWallpaperOn(FindDesktop(), position);
+        } catch (const Failure& error) {
+            FailPlayback(error);
+        }
+    }
+    UpdateUi();
 }
 bool App::HasRetainedWallpaper() const {
     return retained_.window && GetWindowLongPtrW(retained_.window, GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(this);
 }
 void App::RetainCurrentWallpaper() {
     auto nextPlayer = std::make_unique<Player>();
+    nextPlayer->ShareGraphicsFrom(*player_);
     player_->SetPaused(true);
     retained_ = {std::move(player_), std::exchange(wallpaper_, nullptr), generation_};
     player_ = std::move(nextPlayer);
@@ -410,6 +510,7 @@ void App::CloseLoadedWallpaper() {
     player_->Close();
     CloseWallpaperWindow(wallpaper_);
     playbackReadyBy_ = 0;
+    UpdatePolicyTimer();
 }
 void App::DiscardRetainedWallpaper() {
     if (retained_.player) retained_.player->Close();
@@ -426,39 +527,54 @@ bool App::RestoreRetainedWallpaper() {
     return true;
 }
 void App::CommitWallpaper() {
-    if (pendingVideo_.empty()) return;
-    auto next = settings_;
-    next.active = pendingVideo_;
-    if (IsImage(next.active)) {
-        next.manualPaused = false;
-        policy_.manual = false;
+    if (pendingVideo_.empty() && !audioReloading_) return;
+    if (!pendingVideo_.empty()) {
+        auto next = settings_;
+        next.active = pendingVideo_;
+        if (IsImage(next.active)) {
+            next.manualPaused = false;
+            policy_.manual = false;
+        } else {
+            const auto prefs = next.PreferencesFor(next.active);
+            player_->SetVolume(prefs.volume);
+            player_->SetMuted(!prefs.AudioEnabled());
+        }
+        next.Save(dataDirectory_);
+        settings_ = std::move(next);
+        pendingVideo_.clear();
     } else {
-        const auto prefs = next.PreferencesFor(next.active);
-        player_->SetMuted(prefs.mute);
+        const auto prefs = settings_.PreferencesFor(settings_.active);
         player_->SetVolume(prefs.volume);
+        player_->SetMuted(!prefs.AudioEnabled());
     }
-    next.Save(dataDirectory_);
-    settings_ = std::move(next);
-    pendingVideo_.clear();
+    audioReloading_ = false;
     playbackReadyBy_ = 0;
     DiscardRetainedWallpaper();
+    statusDirty_ = true;
+    UpdatePolicyTimer();
 }
 void App::Stop(bool clearActive) {
     stopping_ = true;
+    audioReloading_ = false;
     CloseLoadedWallpaper();
     DiscardRetainedWallpaper();
     stopping_ = false; desktopRecovery_ = DesktopRecovery::None; autoUnloaded_ = false;
+    lastCoveringWindow_ = nullptr;
     if (clearActive) {
         pendingVideo_.clear(); settings_.active.clear(); failedVideo_.clear(); lastError_.clear(); lastCommandError_.clear();
         settings_.manualPaused = false; policy_.manual = false;
         Save(); UpdateUi();
     }
+    statusDirty_ = true;
+    UpdatePolicyTimer();
 }
 void App::FailPlayback(const Failure& error) {
+    const bool wasAudioReload = audioReloading_;
+    audioReloading_ = false;
     const auto failed = PlaybackPath();
     const auto failure = error.code == MissingWallpaper || (!failed.empty() && !IsFile(failed))
         ? Failure(L"找不到原壁纸文件，请重新定位。", MissingWallpaper) : error;
-    const bool switching = !pendingVideo_.empty();
+    const bool switching = !pendingVideo_.empty() || wasAudioReload;
     const bool restored = switching && RestoreRetainedWallpaper();
     if (!restored) Stop(false);
     pendingVideo_.clear();
@@ -478,18 +594,74 @@ void App::FailPlayback(const Failure& error) {
     ShowFailure(failure, true, failed);
 }
 void App::Save() { settings_.Save(dataDirectory_); }
+bool App::ShouldCheckDesktopCoverage() const {
+    const auto& path = PlaybackPath();
+    if (path.empty() || IsImage(path) || !settings_.pauseFullscreen) return false;
+    if (policy_.locked || policy_.displayOff || policy_.suspended) return false;
+    if (policy_.manual && (!settings_.releaseOnCover || autoUnloaded_)) return false;
+    return true;
+}
+bool App::NeedsPolicyTimer() const {
+    if (playbackReadyBy_ != 0) return true;
+    if (desktopRecovery_ != DesktopRecovery::None && !autoUnloaded_ && !PlaybackPath().empty()) return true;
+    return ShouldCheckDesktopCoverage();
+}
+void CALLBACK App::WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD) {
+    if (idObject != OBJID_WINDOW) return;
+    if (HWND controller = g_winEventController.load(std::memory_order_acquire)) {
+        if (!g_coverageCheckPending.exchange(true, std::memory_order_acq_rel))
+            PostMessageW(controller, MsgCoverageCheck, 0, 0);
+    }
+}
+void App::UpdateWinEventHooks(bool enabled) {
+    if (options_.smoke || options_.testSession) return;
+    if (!controller_ && enabled) return;
+    if (enabled == winEventHooksActive_) return;
+    if (enabled) {
+        g_winEventController.store(controller_, std::memory_order_release);
+        g_coverageCheckPending.store(false, std::memory_order_release);
+        constexpr DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        winEventHooks_[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, WinEventProc, 0, 0, flags);
+        winEventHooks_[1] = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, WinEventProc, 0, 0, flags);
+        winEventHooks_[2] = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, nullptr, WinEventProc, 0, 0, flags);
+        winEventHooksActive_ = true;
+    } else {
+        for (auto& hook : winEventHooks_) {
+            if (hook) { UnhookWinEvent(hook); hook = nullptr; }
+        }
+        g_winEventController.store(nullptr, std::memory_order_release);
+        g_coverageCheckPending.store(false, std::memory_order_release);
+        winEventHooksActive_ = false;
+    }
+}
+void App::UpdatePolicyTimer() {
+    if (!controller_) return;
+    UpdateWinEventHooks(ShouldCheckDesktopCoverage());
+    const bool needed = NeedsPolicyTimer();
+    if (needed == policyTimerActive_) return;
+    if (needed) {
+        policyTimerActive_ = SetCoalescableTimer(controller_, PolicyTimer, 1000, nullptr, 100) != 0 ||
+            SetTimer(controller_, PolicyTimer, 1000, nullptr) != 0;
+    } else {
+        KillTimer(controller_, PolicyTimer);
+        policyTimerActive_ = false;
+    }
+}
 void App::RefreshPolicy() {
     policy_.pauseFullscreen = settings_.pauseFullscreen;
-    const bool staticWallpaper = IsImage(PlaybackPath());
-    const auto coverage = settings_.pauseFullscreen && !staticWallpaper
-        ? GetDesktopCoverage(GetCurrentProcessId()) : DesktopCoverage::None;
+    const auto& path = PlaybackPath();
+    const bool staticWallpaper = !path.empty() && IsImage(path);
+    const bool checkCoverage = ShouldCheckDesktopCoverage();
+    if (!checkCoverage) lastCoveringWindow_ = nullptr;
+    const auto coverage = checkCoverage
+        ? GetDesktopCoverage(GetCurrentProcessId(), &lastCoveringWindow_) : DesktopCoverage::None;
     policy_.fullscreen = coverage == DesktopCoverage::Fullscreen;
     policy_.windowCovered = coverage == DesktopCoverage::WorkArea;
     const auto reason = staticWallpaper ? PauseReason::None : EvaluatePolicy(policy_);
     const bool changed = reason != currentReason_;
     currentReason_ = reason;
     if (!staticWallpaper && settings_.releaseOnCover && settings_.pauseFullscreen &&
-        (policy_.fullscreen || policy_.windowCovered) && !PlaybackPath().empty()) {
+        (policy_.fullscreen || policy_.windowCovered) && !path.empty()) {
         if (!autoUnloaded_) {
             const bool restoringAtSignIn = desktopRecovery_ == DesktopRecovery::SignIn;
             Stop(false);
@@ -508,17 +680,20 @@ void App::RefreshPolicy() {
         }
     } else player_->SetPaused(reason != PauseReason::None);
     if (changed) UpdateUi();
+    UpdatePolicyTimer();
 }
 void App::ShowFailure(const Failure& error, bool notify, const fs::path& video) {
     failedVideo_ = video;
     failedVideoMissing_ = error.code == MissingWallpaper;
     lastError_ = error.message + L"（" + Hex(error.code) + L"）";
+    statusDirty_ = true;
     HWND ui = Library();
     const bool uiVisible = ui && IsWindowVisible(ui) && !IsIconic(ui);
     if (notify && !options_.smoke && !options_.testSession && !uiVisible) Balloon(lastError_, true);
     UpdateUi();
 }
 void App::HandleFailure(const Failure& error, bool command) {
+    statusDirty_ = true;
     if (command) lastCommandError_ = error.message + L"（" + Hex(error.code) + L"）";
     else ShowFailure(error);
 }
@@ -594,6 +769,7 @@ void App::ScheduleDesktopRecovery(DesktopRecovery reason, ULONGLONG delay) {
     desktopRecovery_ = reason;
     recoveryAttempts_ = 0;
     recoveryAt_ = GetTickCount64() + delay;
+    UpdatePolicyTimer();
 }
 void App::RecoverDesktop() {
     if (desktopRecovery_ == DesktopRecovery::None || autoUnloaded_ || PlaybackPath().empty() || GetTickCount64() < recoveryAt_) return;
@@ -606,6 +782,7 @@ void App::RecoverDesktop() {
     } catch (const Failure& error) {
         HandleDesktopRecoveryFailure(reason, error);
     }
+    UpdatePolicyTimer();
 }
 void App::HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error) {
     const bool signIn = reason == DesktopRecovery::SignIn;
@@ -619,6 +796,7 @@ void App::HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& er
     } else {
         FailPlayback(error);
     }
+    UpdatePolicyTimer();
 }
 LRESULT CALLBACK App::ControllerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams));
@@ -639,7 +817,15 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         return 0;
     }
     switch (message) {
-    case MsgSnapshot: PublishStatus(); return 1;
+    case MsgSnapshot:
+        if (!statusDirty_ && lparam == 1 && wparam != 0 && wparam == snapshotRevision_ && StartupCacheFresh())
+            return 2;
+        PublishStatus();
+        return lparam == 1 && wparam != 0 && wparam == snapshotRevision_ ? 2 : 1;
+    case MsgCoverageCheck:
+        g_coverageCheckPending.store(false, std::memory_order_release);
+        RefreshPolicy();
+        return 0;
     case WM_COPYDATA: {
         return ReceiveCommand(ReadCommandPacket(reinterpret_cast<const COPYDATASTRUCT*>(lparam))) ? 1 : 0;
     }
@@ -674,7 +860,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         } else if (code == MF_MEDIA_ENGINE_EVENT_ERROR || code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             FailPlayback(Failure(L"视频无法播放，请检查文件或尝试 H.264 编码的 MP4。", FAILED(error) ? error : E_FAIL));
         } else if (code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST) {
-            if (!pendingVideo_.empty()) FailPlayback(Failure(L"加载视频时显卡设备不可用。", FAILED(error) ? error : E_FAIL));
+            if (!pendingVideo_.empty() || audioReloading_) FailPlayback(Failure(L"加载视频时显卡设备不可用。", FAILED(error) ? error : E_FAIL));
             else { Stop(false); ScheduleDesktopRecovery(DesktopRecovery::Resume, 1500); }
         } else UpdateUi();
         return 0;
@@ -729,14 +915,21 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         RefreshPolicy(); return TRUE;
     case WM_DISPLAYCHANGE:
         if (wallpaper_ || HasRetainedWallpaper()) {
-            const auto target = FindDesktop();
-            if (HasRetainedWallpaper()) {
-                AttachToDesktop(retained_.window, target);
-                retained_.player->Resize();
-            }
-            if (wallpaper_) {
-                AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
-                player_->Resize();
+            try {
+                const auto target = FindDesktop();
+                if (HasRetainedWallpaper()) {
+                    AttachToDesktop(retained_.window, target);
+                    retained_.player->Resize();
+                }
+                if (wallpaper_) {
+                    AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
+                    player_->Resize();
+                }
+            } catch (const Failure&) {
+                if (desktopRecovery_ != DesktopRecovery::SignIn && !autoUnloaded_ && !PlaybackPath().empty()) {
+                    Stop(false);
+                    ScheduleDesktopRecovery(DesktopRecovery::Resume, 1500);
+                }
             }
         }
         return 0;
@@ -765,7 +958,7 @@ LRESULT CALLBACK App::WallpaperProc(HWND window, UINT message, WPARAM wparam, LP
             const auto dc = BeginPaint(window, &paint);
             RECT bounds{};
             GetClientRect(window, &bounds);
-            player->PaintImage(dc, bounds);
+            player->PaintImage(dc, bounds, &paint.rcPaint);
             EndPaint(window, &paint);
             return 0;
         }

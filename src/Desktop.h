@@ -9,5 +9,5 @@ void AttachToDesktop(HWND window, const DesktopTarget& target, HWND behind = nul
 bool IsFullscreenOnPrimary(DWORD ownProcess);
 bool CoversPrimaryMonitor(HWND window, DWORD ownProcess);
 DesktopCoverage GetWindowCoverage(HWND window, DWORD ownProcess);
-DesktopCoverage GetDesktopCoverage(DWORD ownProcess);
+DesktopCoverage GetDesktopCoverage(DWORD ownProcess, HWND* coveringWindow = nullptr);
 }

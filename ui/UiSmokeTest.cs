@@ -87,8 +87,11 @@ public sealed partial class MainWindow
             ApplyState(snapshot);
             Expect(!StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed,
                 "missing startup registration is off without an update action");
-            var clean = CoreClient.ValidateState(snapshot with { Videos = [options.Video, options.Video.ToUpperInvariant()] }, snapshot.ProcessId);
-            Expect(clean.Videos.Length == 1, "duplicate snapshot paths cannot create duplicate library rows");
+            Expect(InvalidState(snapshot with
+            {
+                Videos = [options.Video, options.Video.ToUpperInvariant()],
+                VideoSettings = [new(), new()]
+            }), "duplicate snapshot paths cannot create duplicate library rows");
             var droppedVideo = await StorageFile.GetFileFromPathAsync(options.Video);
             var droppedDocument = await StorageFile.GetFileFromPathAsync(Path.Combine(options.DataDirectory, "status.json"));
             var droppedFolder = await StorageFolder.GetFolderFromPathAsync(options.DataDirectory);

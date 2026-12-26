@@ -26,12 +26,13 @@ public sealed record FolderSource
 public sealed record WallpaperPreferences
 {
     public bool Muted { get; init; } = true;
-    public int Fit { get; init; }
     public int Volume { get; init; } = 100;
+    public int Fit { get; init; }
 }
 
 public sealed record CoreState
 {
+    public ulong Revision { get; init; }
     public int Protocol { get; init; }
     public uint ProcessId { get; init; }
     public string Version { get; init; } = "";
@@ -64,6 +65,8 @@ internal sealed class CoreCommandException(CoreState state) : IOException(
     public CoreState State { get; } = state;
 }
 
+internal sealed class CoreDisconnectedException(string message) : IOException(message);
+
 internal sealed class CoreClient
 {
     private const uint SnapshotMessage = 0x8008;
@@ -71,29 +74,35 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
+    internal const int ExpectedProtocol = 4;
     internal const int MaxVideos = 500;
     internal const int MaxFolders = 50;
-    internal static string ExpectedVersion
-    {
-        get
-        {
-            var assembly = typeof(CoreClient).Assembly;
-            var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            return string.IsNullOrEmpty(informational) ? assembly.GetName().Version!.ToString(3) : informational.Split('+')[0];
-        }
-    }
-    internal void ResetConnection() => connected = false;
+    internal static string ExpectedVersion { get; } =
+        typeof(CoreClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion.Split('+')[0]
+        ?? typeof(CoreClient).Assembly.GetName().Version!.ToString(3);
     private readonly SemaphoreSlim gate = new(1);
     private readonly string controllerClass;
     private readonly string directory;
     private readonly bool test;
     private bool connected;
+    private nint cachedWindow;
+    private nuint cachedRevision;
+    private CoreState? cachedState;
 
     public CoreClient(string? testDirectory = null)
     {
         test = testDirectory is not null;
         controllerClass = test ? "Wallpaper.Controller.UITest" : "Wallpaper.Controller";
         directory = testDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DynamicWallpaper");
+    }
+
+    internal void ResetConnection()
+    {
+        connected = false;
+        cachedWindow = 0;
+        cachedRevision = 0;
+        cachedState = null;
     }
 
     public async Task<CoreState> ReadAsync()
@@ -118,7 +127,7 @@ internal sealed class CoreClient
                     throw new ArgumentException("命令参数无效。");
                 var window = EnsureCore();
                 // Check compatibility before sending any operation to an older running core.
-                _ = ReadLocked(window);
+                _ = ReadLocked(window, allowCached: true);
                 var message = string.Join('\n', new[] { command }.Concat(arguments));
                 var bytes = checked((message.Length + 1) * 2);
                 if (bytes > MaxCommandBytes) throw new ArgumentException("单次操作的内容过多。");
@@ -131,7 +140,7 @@ internal sealed class CoreClient
                         throw new IOException("播放器未响应，请稍后重试。");
                 }
                 finally { Marshal.FreeHGlobal(data); }
-                var state = ReadLocked(window);
+                var state = ReadLocked(window, allowCached: false);
                 if (accepted != 1) throw new CoreCommandException(state);
                 return state;
             });
@@ -144,23 +153,31 @@ internal sealed class CoreClient
         if (test && FindWindow(controllerClass, null) is var window && window != 0) PostMessage(window, QuitMessage, 0, 0);
     }
 
-    private CoreState ReadLocked(nint window = 0)
+    private CoreState ReadLocked(nint window = 0, bool allowCached = true)
     {
         if (window == 0) window = EnsureCore();
-        if (SendMessageTimeout(window, SnapshotMessage, 0, 0, 0x0002, 5000, out var result) == 0 || result != 1)
+        var knownRevision = allowCached && cachedState is not null && cachedWindow == window ? cachedRevision : 0;
+        var checkFlag = knownRevision != 0 ? (nint)1 : 0;
+        if (SendMessageTimeout(window, SnapshotMessage, knownRevision, checkFlag, 0x0002, 5000, out var result) == 0 ||
+            (result != 1 && result != 2))
             throw new IOException("无法读取播放器状态，请重新打开 WinWallpaper。");
+        if (result == 2 && knownRevision != 0 && cachedState is not null) return cachedState;
         using var file = new FileStream(Path.Combine(directory, "status.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length is <= 0 or > MaxSnapshotBytes) throw new IOException("播放器状态文件大小无效。");
         var state = JsonSerializer.Deserialize<CoreState>(file) ?? throw new IOException("播放器状态不可用。");
         GetWindowThreadProcessId(window, out var processId);
-        return ValidateState(state, processId);
+        var validated = ValidateState(state, processId);
+        cachedWindow = window;
+        cachedRevision = (nuint)validated.Revision;
+        cachedState = validated;
+        return validated;
     }
 
     internal static CoreState ValidateState(CoreState state, uint processId)
     {
         if (state.Version != ExpectedVersion)
             throw new IOException($"正在运行的播放器版本为 {state.Version}，当前界面版本为 {ExpectedVersion}。请从托盘退出旧版本，再打开当前版本。");
-        if (state.Protocol != 3)
+        if (state.Protocol != ExpectedProtocol)
             throw new IOException("播放器与当前界面的通信版本不同。请从托盘退出旧版播放器，再打开当前版本。");
         if (processId == 0 || state.ProcessId != processId)
             throw new IOException("播放器状态与当前进程不匹配，请重新打开 WinWallpaper。");
@@ -168,8 +185,8 @@ internal sealed class CoreClient
             !path.Any(char.IsControl) && Path.IsPathFullyQualified(path);
         if (state.Videos is null || state.Videos.Length > MaxVideos || state.Videos.Any(path => !ValidPath(path)) ||
             state.Active is null || state.PendingVideo is null || state.Status is null || state.Error is null ||
-            state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 || state.Fit is < 0 or > 2 ||
-            state.Volume is < 0 or > 100 ||
+            state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 ||
+            state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
                 state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos) ||
@@ -178,30 +195,44 @@ internal sealed class CoreClient
         if (state.VideoSettings is null || state.VideoSettings.Length != state.Videos.Length ||
             state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2 || item.Volume is < 0 or > 100))
             throw new IOException("壁纸设置与壁纸库不匹配，请重新打开 WinWallpaper。");
-        var paths = state.Videos.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (paths.Length != state.Videos.Length) throw new IOException("壁纸库包含重复路径。");
-        if (state.Folders is null || state.Folders.Length > MaxFolders ||
-            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.ImageCount < 0 || folder.VideoCount < 0))
-            throw new IOException("壁纸文件夹来源包含无效数据。");
-        var folderPaths = state.Folders.Select(folder => folder with { Path = NormalizeFolder(folder.Path) }).ToArray();
-        if (folderPaths.Select(folder => folder.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != folderPaths.Length)
-            throw new IOException("壁纸文件夹来源包含重复路径。");
-        if (state.StandaloneFiles is null || state.StandaloneFiles.Length > MaxVideos ||
-            state.StandaloneFiles.Any(path => !ValidPath(path)))
-            throw new IOException("单个壁纸来源包含无效数据。");
-        var standalone = state.StandaloneFiles.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (standalone.Length != state.StandaloneFiles.Length)
-            throw new IOException("单个壁纸来源包含重复路径。");
+        var paths = new string[state.Videos.Length];
+        var pathSet = new HashSet<string>(paths.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.Videos.Length; ++i)
+        {
+            paths[i] = Path.GetFullPath(state.Videos[i]);
+            if (!pathSet.Add(paths[i])) throw new IOException("壁纸库包含重复路径。");
+        }
         static string NormalizeFolder(string path)
         {
             var full = Path.GetFullPath(path);
             return full.Length > 3 ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : full;
         }
+        if (state.Folders is null || state.Folders.Length > MaxFolders ||
+            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.ImageCount < 0 || folder.VideoCount < 0))
+            throw new IOException("壁纸文件夹来源包含无效数据。");
+        var folderPaths = new FolderSource[state.Folders.Length];
+        var folderSet = new HashSet<string>(folderPaths.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.Folders.Length; ++i)
+        {
+            var normalized = NormalizeFolder(state.Folders[i].Path);
+            if (!folderSet.Add(normalized)) throw new IOException("壁纸文件夹来源包含重复路径。");
+            folderPaths[i] = state.Folders[i] with { Path = normalized };
+        }
+        if (state.StandaloneFiles is null || state.StandaloneFiles.Length > MaxVideos ||
+            state.StandaloneFiles.Any(path => !ValidPath(path)))
+            throw new IOException("单个壁纸来源包含无效数据。");
+        var standalone = new string[state.StandaloneFiles.Length];
+        var standaloneSet = new HashSet<string>(standalone.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.StandaloneFiles.Length; ++i)
+        {
+            standalone[i] = Path.GetFullPath(state.StandaloneFiles[i]);
+            if (!standaloneSet.Add(standalone[i])) throw new IOException("单个壁纸来源包含重复路径。");
+        }
         static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
             throw new IOException("播放器状态包含无效的壁纸路径。");
         var active = Normalize(state.Active);
         var pending = Normalize(state.PendingVideo);
-        if (new[] { active, pending }.Any(path => path.Length > 0 && !paths.Contains(path, StringComparer.OrdinalIgnoreCase)))
+        if ((active.Length > 0 && !pathSet.Contains(active)) || (pending.Length > 0 && !pathSet.Contains(pending)))
             throw new IOException("当前壁纸不在壁纸库中。");
         return state with
         {
@@ -218,7 +249,7 @@ internal sealed class CoreClient
             connected = true;
             return window;
         }
-        if (connected) throw new IOException("播放器已退出，请重新打开 WinWallpaper。");
+        if (connected) throw new CoreDisconnectedException("播放器已退出，请重新打开 WinWallpaper。");
         var executable = Path.Combine(AppContext.BaseDirectory, "WinWallpaper.Core.exe");
         if (!File.Exists(executable)) throw new FileNotFoundException("未找到播放器，请将便携包完整解压后运行。", executable);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };

@@ -86,16 +86,18 @@ public sealed partial class MainWindow
                 firstModes[0].GroupName != secondModes[0].GroupName, "wallpaper fit menu choices are independent radio groups");
             Expect(((ToggleMenuFlyoutItem)firstMenu.Items[3]).IsChecked && !((ToggleMenuFlyoutItem)secondMenu.Items[3]).IsChecked,
                 "each wallpaper context menu shows its own mute preference");
-            Expect(firstMenu.Items[4] is MenuFlyoutSubItem { Text: "音量" } firstVol &&
-                secondMenu.Items[4] is MenuFlyoutSubItem { Text: "音量" } secondVol &&
-                ((RadioMenuFlyoutItem)firstVol.Items[0]).IsChecked &&
-                ((RadioMenuFlyoutItem)secondVol.Items[2]).IsChecked,
-                "video context menu includes per-video volume presets");
+            var firstVolume = (MenuFlyoutSubItem)firstMenu.Items[4];
+            var secondVolume = (MenuFlyoutSubItem)secondMenu.Items[4];
+            Expect(firstVolume.Text == "音量（100%）" && secondVolume.Text == "音量（50%）" &&
+                ((RadioMenuFlyoutItem)firstVolume.Items[0]).IsChecked &&
+                ((RadioMenuFlyoutItem)secondVolume.Items[2]).IsChecked,
+                "each video context menu shows its own volume submenu and preset check");
             Expect(videos[1].AudioIndicatorVisibility == Visibility.Visible && videos[1].AudioIndicatorText == "50%" &&
                 videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸"),
                 "cards surface non-default audio and fit states");
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
-                ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate,
+                ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate &&
+                secondVolume.Tag as string == alternate,
                 "editing an inactive wallpaper targets its own path");
             Expect(secondMenu.Items.OfType<MenuFlyoutItem>().Any(menuItem => menuItem.Text == "重新定位…"),
                 "missing wallpapers expose relocate directly in their context menu");
@@ -112,9 +114,9 @@ public sealed partial class MainWindow
                 Active = png.Path, Running = true
             });
             Expect(images.Count == 1 && videos.Count == 1 && images[0].Fit == 1 &&
-                PauseButton.Visibility == Visibility.Collapsed && StopButton.IsEnabled &&
-                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not ToggleMenuFlyoutItem &&
-                    menuItem is not MenuFlyoutSubItem { Text: "音量" }),
+                PauseButton.Visibility == Visibility.Collapsed && CurrentVolumePanel.Visibility == Visibility.Collapsed && StopButton.IsEnabled &&
+                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not ToggleMenuFlyoutItem) &&
+                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not MenuFlyoutSubItem sub || !sub.Text.StartsWith("音量", StringComparison.Ordinal)),
                 "static wallpapers have a separate library and can be unapplied without showing playback or volume controls");
             var searchVideo = Path.Combine(options.ReportDirectory, "folder-only-token", "WinWallpaper 岩石.mp4");
             var searchState = state with { Videos = [options.Video, png.Path, searchVideo], VideoSettings = [new(), new() { Fit = 1 }, new()] };
@@ -194,8 +196,10 @@ public sealed partial class MainWindow
             await LoadItemThumbnailAsync(activeImage);
             Expect(CurrentTitle.Text == activeImage.Name && ReferenceEquals(CurrentThumbnail.Source, activeImage.Thumbnail),
                 "the preview goes back to the confirmed wallpaper when switching fails");
-            ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true });
-            Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled, "switching back to video restores pause");
+            ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true, Volume = 75, Muted = false });
+            Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled &&
+                CurrentVolumePanel.Visibility == Visibility.Visible && CurrentVolumeSlider.IsEnabled &&
+                CurrentVolumeLabel.Text == "75%", "switching back to video restores pause and volume controls");
             ApplyState(new CoreState
             {
                 Version = CoreClient.ExpectedVersion,
@@ -217,6 +221,28 @@ public sealed partial class MainWindow
                 StartupUpdatePanel.Visibility == Visibility.Collapsed && EmptyFoldersCard.Visibility == Visibility.Collapsed &&
                 NotificationHost.Visibility == Visibility.Collapsed,
                 "empty library, disabled startup, and closed notification host collapse cleanly");
+            var duplicateRejected = false;
+            try
+            {
+                _ = CoreClient.ValidateState(new CoreState
+                {
+                    Version = CoreClient.ExpectedVersion, Protocol = CoreClient.ExpectedProtocol, ProcessId = 1,
+                    Videos = [options.Video, options.Video.ToUpperInvariant()],
+                    VideoSettings = [new(), new()]
+                }, 1);
+            }
+            catch (IOException) { duplicateRejected = true; }
+            Expect(duplicateRejected, "snapshot validator rejects duplicate library paths");
+            var diffItems = new System.Collections.ObjectModel.ObservableCollection<string>(["a", "b", "c", "d"]);
+            var resets = 0;
+            diffItems.CollectionChanged += (_, change) =>
+            {
+                if (change.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) ++resets;
+            };
+            SyncCollection(diffItems, ["b", "d"]);
+            SyncCollection(diffItems, ["a", "b", "c", "d"]);
+            Expect(resets == 0 && diffItems.SequenceEqual(["a", "b", "c", "d"]),
+                "incremental search diffing updates collections in place without Reset container churn");
             Expect(!IsWindowVisible(handle) && !timer.IsEnabled, "check finishes without activation or core polling");
             report.WriteLine("RESULT PASS");
             Environment.ExitCode = 0;
@@ -234,8 +260,10 @@ public sealed partial class MainWindow
     {
         var submenu = (MenuFlyoutSubItem)menu.Items[2];
         var mute = (ToggleMenuFlyoutItem)menu.Items[3];
-        var rows = menu.Items.Where(item => item is not MenuFlyoutSeparator).Concat(submenu.Items)
-            .Concat(menu.Items.OfType<MenuFlyoutSubItem>().Where(item => item != submenu).SelectMany(item => item.Items)).ToArray();
+        var volume = (MenuFlyoutSubItem)menu.Items[4];
+        var rows = menu.Items.Where(item => item is not MenuFlyoutSeparator)
+            .Concat(submenu.Items)
+            .Concat(volume.Items.Where(item => item is not MenuFlyoutSeparator)).ToArray();
         foreach (var row in rows)
         {
             row.RequestedTheme = theme;
@@ -257,8 +285,10 @@ public sealed partial class MainWindow
             Part(row, "TextBlock").VerticalAlignment == VerticalAlignment.Center &&
             Layout(row).Padding.Equals(Layout(mute).Padding) && Layout(row).MinHeight == Layout(mute).MinHeight),
             $"{theme} wallpaper menu rows share label alignment, padding and minimum height");
-        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
-            submenu.Items.All(row => IsTrailing(row, "CheckGlyph")), $"{theme} all wallpaper checks share the trailing chevron column");
+        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(volume, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
+            submenu.Items.All(row => IsTrailing(row, "CheckGlyph")) &&
+            volume.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")),
+            $"{theme} all wallpaper checks share the trailing chevron column");
         var choice = (RadioMenuFlyoutItem)submenu.Items[0];
         var unselected = (RadioMenuFlyoutItem)submenu.Items[1];
         expect(Part(mute, "CheckGlyph").Opacity == 1 && Part(choice, "CheckGlyph").Opacity == 1 &&

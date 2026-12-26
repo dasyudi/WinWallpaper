@@ -6,9 +6,9 @@ namespace Wallpaper.Tests;
 [TestClass]
 public sealed class WallpaperSettingsTests
 {
-    private static CoreState Snapshot => new() { Version = CoreClient.ExpectedVersion, Protocol = 3, ProcessId = 42,
+    private static CoreState Snapshot => new() { Version = CoreClient.ExpectedVersion, Protocol = CoreClient.ExpectedProtocol, ProcessId = 42,
         Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\b.mp4"], Active = @"C:\wallpapers\a.mp4",
-        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 75 }, new() { Fit = 2, Muted = false, Volume = 50 }],
+        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100 }, new() { Fit = 2, Muted = false, Volume = 45 }],
         Folders = [new() { Path = @"C:\wallpapers", Available = true, ImageCount = 0, VideoCount = 2 }],
         StandaloneFiles = [@"C:\wallpapers\a.mp4"] };
 
@@ -18,10 +18,10 @@ public sealed class WallpaperSettingsTests
         var state = CoreClient.ValidateState(Snapshot, 42);
         Assert.AreEqual(1, state.VideoSettings[0].Fit);
         Assert.IsTrue(state.VideoSettings[0].Muted);
-        Assert.AreEqual(75, state.VideoSettings[0].Volume);
+        Assert.AreEqual(100, state.VideoSettings[0].Volume);
         Assert.AreEqual(2, state.VideoSettings[1].Fit);
         Assert.IsFalse(state.VideoSettings[1].Muted);
-        Assert.AreEqual(50, state.VideoSettings[1].Volume);
+        Assert.AreEqual(45, state.VideoSettings[1].Volume);
         Assert.HasCount(1, state.Folders);
         Assert.HasCount(1, state.StandaloneFiles);
     }
@@ -31,9 +31,10 @@ public sealed class WallpaperSettingsTests
     {
         foreach (var settings in new WallpaperPreferences[][]
         {
-            [], [new()], [new(), new() { Fit = 3 }], [new(), new() { Volume = 101 }], [new(), new() { Volume = -1 }], [new(), null!]
+            [], [new()], [new(), new() { Fit = 3 }], [new(), new() { Volume = -1 }], [new(), new() { Volume = 101 }], [new(), null!]
         })
             Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { VideoSettings = settings }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Volume = 101 }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\A.mp4"] }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with
         {
@@ -55,12 +56,14 @@ public sealed class WallpaperSettingsTests
         var state = CoreClient.ValidateState(snapshot with { Version = CoreClient.ExpectedVersion }, snapshot.ProcessId);
         Assert.HasCount(2, state.Videos);
         Assert.IsTrue(state.VideoSettings[0].Muted);
-        Assert.AreEqual(1, state.VideoSettings[0].Fit);
         Assert.AreEqual(100, state.VideoSettings[0].Volume);
+        Assert.AreEqual(1, state.VideoSettings[0].Fit);
         Assert.IsFalse(state.VideoSettings[1].Muted);
+        Assert.AreEqual(45, state.VideoSettings[1].Volume);
         Assert.AreEqual(2, state.VideoSettings[1].Fit);
         Assert.AreEqual(state.Videos[1], state.Active);
         Assert.IsFalse(state.Muted);
+        Assert.AreEqual(45, state.Volume);
         Assert.AreEqual(2, state.Fit);
     }
 }

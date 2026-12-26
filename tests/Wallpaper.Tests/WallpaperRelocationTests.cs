@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Wallpaper.UI;
 
 namespace Wallpaper.Tests;
@@ -46,5 +48,49 @@ public sealed class WallpaperRelocationTests
             Assert.AreEqual((0, 0), validOnly);
         }
         finally { workspace.Delete(recursive: true); }
+    }
+
+    [TestMethod]
+    public void ScanSkipsInaccessibleSubfoldersAndRejectsMissingRoot()
+    {
+        var workspace = Directory.CreateTempSubdirectory();
+        DirectoryInfo? restricted = null;
+        FileSystemAccessRule? denyRule = null;
+        try
+        {
+            string Old(string name) => Path.Combine(workspace.FullName, "old", name);
+            Assert.ThrowsExactly<DirectoryNotFoundException>(() =>
+                WallpaperRelocation.Scan(Path.Combine(workspace.FullName, "missing-root"), [Old("a.mp4")], CancellationToken.None));
+
+            if (!OperatingSystem.IsWindows()) return;
+            var root = workspace.CreateSubdirectory("new");
+            var accessible = root.CreateSubdirectory("accessible");
+            var expected = Path.Combine(accessible.FullName, "recovered.mp4");
+            File.WriteAllBytes(expected, []);
+
+            restricted = root.CreateSubdirectory("restricted");
+            File.WriteAllBytes(Path.Combine(restricted.FullName, "hidden.mp4"), []);
+            var user = WindowsIdentity.GetCurrent().User;
+            Assert.IsNotNull(user);
+            denyRule = new FileSystemAccessRule(user, FileSystemRights.ListDirectory | FileSystemRights.ReadData,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny);
+            var security = restricted.GetAccessControl();
+            security.AddAccessRule(denyRule);
+            restricted.SetAccessControl(security);
+
+            var plan = WallpaperRelocation.Scan(root.FullName, [Old("recovered.mp4"), Old("hidden.mp4")], CancellationToken.None);
+            CollectionAssert.AreEqual(new[] { Old("recovered.mp4"), expected }, plan.Arguments);
+            Assert.AreEqual(1, plan.NotFound);
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows() && restricted is { Exists: true } && denyRule is not null)
+            {
+                var security = restricted.GetAccessControl();
+                security.RemoveAccessRuleSpecific(denyRule);
+                restricted.SetAccessControl(security);
+            }
+            workspace.Delete(recursive: true);
+        }
     }
 }
