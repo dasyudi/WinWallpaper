@@ -28,6 +28,8 @@ public sealed partial class MainWindow
             Expect(!IsWindowVisible(handle), "management window remains hidden");
             Expect(SystemBackdrop is Microsoft.UI.Xaml.Media.MicaBackdrop && Navigation is NavigationView,
                 "application XAML, official controls and Mica initialize");
+            Expect(Root.KeyboardAcceleratorPlacementMode == Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden,
+                "root keyboard accelerators hide the automatic window-wide Ctrl+F tooltip");
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
             {
                 Root.RequestedTheme = theme;
@@ -172,24 +174,30 @@ public sealed partial class MainWindow
             await LoadItemThumbnailAsync(activeImage);
             Expect(CurrentTitle.Text == nextVideo.Name && thumbnailPath == nextVideo.Path &&
                 nextVideo.Thumbnail is not null && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
-                PauseLabel.Text == "恢复" && state.Active == original.Active,
-                "a paused switch immediately shows the new video's title and preview");
+                PauseLabel.Text == "恢复" && state.Active == original.Active &&
+                activeImage.BadgeText == "正在使用" && nextVideo.BadgeText == "正在应用" &&
+                ResolvePollInterval(pending) < ResolvePollInterval(original),
+                "a paused switch immediately shows the new video's title, badges, and accelerates status polling");
             ApplyState(original);
             ApplyState(pending with { ManualPaused = false });
             await LoadItemThumbnailAsync(nextVideo);
             Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail),
                 "coverage pause also shows the requested wallpaper");
             ApplyState(original);
-            ApplyState(pending with { ResourcesReleased = true, ReleaseOnCover = true, ManualPaused = false,
-                Status = "已停止并释放资源 · 主屏被窗口覆盖" });
+            var queued = pending with { ResourcesReleased = true, ReleaseOnCover = true, ManualPaused = false,
+                Status = "已停止并释放资源 · 主屏被窗口覆盖" };
+            ApplyState(queued);
             await LoadItemThumbnailAsync(nextVideo);
             Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
                 PlaybackStatus.Text.StartsWith("等待应用", StringComparison.Ordinal) &&
-                nextVideo.BadgeVisibility == Visibility.Visible && nextVideo.BadgeText == "等待应用",
-                "covering the desktop keeps the queued wallpaper visible with a waiting status and card badge");
+                nextVideo.BadgeVisibility == Visibility.Visible && nextVideo.BadgeText == "等待应用" &&
+                ResolvePollInterval(queued) == ResolvePollInterval(original),
+                "covering the desktop keeps the queued wallpaper visible with a waiting status, card badge, and idle polling");
             ApplyState(pending with { Active = options.Video, PendingVideo = "", Status = "已手动暂停" });
             Expect(CurrentTitle.Text == nextVideo.Name && ReferenceEquals(CurrentThumbnail.Source, nextVideo.Thumbnail) &&
-                PlaybackStatus.Text == "已手动暂停", "a successful switch keeps the new preview and clears the waiting status");
+                PlaybackStatus.Text == "已手动暂停" &&
+                activeImage.BadgeVisibility == Visibility.Collapsed && nextVideo.BadgeText == "正在使用",
+                "a successful switch keeps the new preview, clears the old badge, and clears the waiting status");
             ApplyState(original);
             ApplyState(pending);
             ApplyState(original with { Status = "已恢复原壁纸", Error = "无法加载所选壁纸", ErrorVideo = options.Video });

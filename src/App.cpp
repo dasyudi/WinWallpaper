@@ -833,6 +833,14 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (wparam == TestTimer && smoke_) { try { smoke_->Tick(); } catch (const Failure& error) { smoke_->Fail(error); } }
         if (wparam == PolicyTimer) {
             RefreshPolicy();
+            if ((!pendingVideo_.empty() || audioReloading_) && wallpaper_ && player_->IsReady() &&
+                !player_->IsImage() && player_->HasPlaybackValidated() &&
+                (player_->HasVideoFrame() || player_->Time() > 0.05 || (player_->IsPaused() && player_->HasFirstFrameShown()))) {
+                try {
+                    CommitWallpaper();
+                    UpdateUi();
+                } catch (const Failure& commitError) { FailPlayback(commitError); }
+            }
             if (playbackReadyBy_ && GetTickCount64() >= playbackReadyBy_)
                 FailPlayback(Failure(L"视频加载超时，请检查文件是否可读。", HRESULT_FROM_WIN32(ERROR_TIMEOUT)));
             RecoverDesktop();

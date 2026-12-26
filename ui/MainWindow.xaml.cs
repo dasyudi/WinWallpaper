@@ -33,7 +33,9 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<SourceEntry> imageSources = [];
     private readonly ObservableCollection<SourceEntry> videoSources = [];
     private readonly ObservableCollection<SourceEntry> emptyFolderSources = [];
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PendingPollInterval = TimeSpan.FromMilliseconds(100);
+    private readonly DispatcherTimer timer = new() { Interval = IdlePollInterval };
     private readonly DispatcherTimer volumeCommitTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly DispatcherTimer importDismissTimer = new();
     private readonly bool isTest;
@@ -79,6 +81,7 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = Math.Min((int)Math.Round(MinWindowHeight * scale), area.Height);
         }
         AppWindow.Changed += Window_Changed;
+        Activated += Window_Activated;
         core = new CoreClient(test?.DataDirectory);
         ImagesGrid.ItemsSource = images;
         VideosGrid.ItemsSource = videos;
@@ -104,7 +107,7 @@ public sealed partial class MainWindow : Window
                     try { ApplyState(await core.SendAsync("rescan")); }
                     catch (Exception) { /* Keep loaded state if initial rescan fails. */ }
                 }
-                if (!closing && !coreDisconnected) timer.Start();
+                if (!closing && !coreDisconnected) SyncPollingTimer();
             }
         };
         Closed += (_, _) =>
@@ -119,19 +122,49 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private bool IsWindowMinimized() =>
+        AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+
+    internal static TimeSpan ResolvePollInterval(CoreState next) =>
+        next.PendingVideo.Length > 0 && !next.ResourcesReleased ? PendingPollInterval : IdlePollInterval;
+
+    private void SyncPollingTimer()
+    {
+        if (isTest || closing || coreDisconnected) return;
+        if (IsWindowMinimized())
+        {
+            pausedByMinimize = true;
+            timer.Stop();
+            return;
+        }
+        pausedByMinimize = false;
+        var desired = ResolvePollInterval(state);
+        if (timer.Interval != desired)
+        {
+            timer.Stop();
+            timer.Interval = desired;
+            timer.Start();
+        }
+        else if (!timer.IsEnabled)
+        {
+            timer.Start();
+        }
+    }
+
     private void Window_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
-        if (!args.DidPresenterChange || closing || sender.Presenter is not OverlappedPresenter presenter) return;
-        if (presenter.State == OverlappedPresenterState.Minimized)
-        {
-            if (timer.IsEnabled) { timer.Stop(); pausedByMinimize = true; }
-        }
-        else if (pausedByMinimize)
-        {
-            pausedByMinimize = false;
-            if (!coreDisconnected) timer.Start();
-            _ = RefreshAsync();
-        }
+        if (closing || isTest || (!args.DidPresenterChange && !args.DidSizeChange && !args.DidVisibilityChange)) return;
+        var wasPaused = pausedByMinimize;
+        SyncPollingTimer();
+        if (wasPaused && !pausedByMinimize && !coreDisconnected) _ = RefreshAsync();
+    }
+
+    private void Window_Activated(object sender, WindowActivatedEventArgs args)
+    {
+        if (closing || isTest || args.WindowActivationState == WindowActivationState.Deactivated) return;
+        var wasPaused = pausedByMinimize;
+        SyncPollingTimer();
+        if ((wasPaused || state.PendingVideo.Length > 0) && !coreDisconnected) _ = RefreshAsync();
     }
 
     private void UpdateCaptionColors()
@@ -165,6 +198,7 @@ public sealed partial class MainWindow : Window
         }
         catch (CoreDisconnectedException error)
         {
+            pausedByMinimize = false;
             timer.Stop();
             coreDisconnected = true;
             if (error.Message != dismissedErrorMessage)
@@ -234,6 +268,7 @@ public sealed partial class MainWindow : Window
             }
         }
         finally { updating = false; }
+        SyncPollingTimer();
     }
 
     private bool UpdateLibraryItems(CoreState next)
@@ -452,13 +487,14 @@ public sealed partial class MainWindow : Window
     private void SearchAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (PlaybackPage.Visibility == Visibility.Visible) Navigation.SelectedItem = Navigation.MenuItems[0];
-        WallpaperSearch.Focus(FocusState.Programmatic);
+        if (!WallpaperSearch.Focus(FocusState.Programmatic))
+            DispatcherQueue.TryEnqueue(() => WallpaperSearch.Focus(FocusState.Programmatic));
         args.Handled = true;
     }
 
     private void EscapeAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (WallpaperSearch.Text.Length == 0) return;
+        if (LibraryPage.Visibility != Visibility.Visible || WallpaperSearch.Text.Length == 0) return;
         WallpaperSearch.Text = "";
         args.Handled = true;
     }
@@ -554,7 +590,18 @@ public sealed partial class MainWindow : Window
 
     private async Task SendAsync(string command, params string[] arguments)
     {
-        try { ApplyState(await core.SendAsync(command, arguments)); }
+        try
+        {
+            var next = await core.SendAsync(command, arguments);
+            if (coreDisconnected)
+            {
+                coreDisconnected = false;
+                dismissedErrorMessage = "";
+                if (!showingCoreError && next.Error.Length == 0) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
+            }
+            ApplyState(next);
+            SyncPollingTimer();
+        }
         catch (CoreCommandException error) { ApplyState(error.State); ShowCoreError(error.State, error.Message); }
         catch (Exception error) { ShowError(error.Message); }
     }
@@ -705,7 +752,7 @@ public sealed partial class MainWindow : Window
             UpdateNotificationHost();
             core.ResetConnection();
             await RefreshAsync();
-            if (!closing && !coreDisconnected && !pausedByMinimize) timer.Start();
+            SyncPollingTimer();
             return;
         }
         var video = errorVideo;
