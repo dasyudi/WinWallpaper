@@ -45,6 +45,47 @@ public sealed partial class MainWindow
             };
             muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
             menu.Items.Add(muted);
+            var volume = new MenuFlyoutSubItem
+            {
+                Text = $"音量（{video.Volume}%）",
+                Icon = MenuIcon(video.Muted || video.Volume == 0 ? "\uE74F" : "\uE995"),
+                Tag = video.Path,
+                Template = (ControlTemplate)resources["WallpaperMenuSubItemTemplate"]
+            };
+            var volumeGroup = Guid.NewGuid().ToString("N");
+            var presets = new (string Label, int Value)[]
+            {
+                ("100%", 100),
+                ("75%", 75),
+                ("50%", 50),
+                ("25%", 25),
+                ("0%（关闭发声）", 0)
+            };
+            foreach (var (label, value) in presets)
+            {
+                var choice = new RadioMenuFlyoutItem
+                {
+                    Text = label, GroupName = volumeGroup, IsChecked = video.Volume == value,
+                    Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
+                };
+                choice.Click += async (sender, _) =>
+                {
+                    if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string level })
+                        await SendAsync("video-volume", path, level);
+                };
+                volume.Items.Add(choice);
+            }
+            volume.Items.Add(new MenuFlyoutSeparator());
+            var customVolume = new MenuFlyoutItem
+            {
+                Text = "自定义音量…",
+                Icon = MenuIcon("\uE9E9"),
+                Tag = video.Path,
+                Template = itemTemplate
+            };
+            customVolume.Click += async (_, _) => await ShowVolumeDialogAsync(video);
+            volume.Items.Add(customVolume);
+            menu.Items.Add(volume);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         var refresh = new MenuFlyoutItem { Text = "刷新缩略图", Icon = MenuIcon("\uE72C"), Tag = video.Path, Template = itemTemplate };
@@ -61,6 +102,41 @@ public sealed partial class MainWindow
         Glyph = glyph, FontSize = 16, Width = 16, Height = 16,
         Margin = new Thickness(0, 0, 8, 0)
     };
+
+    private async Task ShowVolumeDialogAsync(VideoItem video)
+    {
+        var slider = new Slider { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = video.Volume };
+        var valueText = new TextBlock
+        {
+            Text = $"{video.Volume}%",
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        slider.ValueChanged += (_, args) => valueText.Text = $"{(int)Math.Round(args.NewValue)}%";
+        var panel = new StackPanel { Spacing = 8, MinWidth = 280 };
+        panel.Children.Add(valueText);
+        panel.Children.Add(slider);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "音量为 0% 或静音时将彻底关闭发声模块",
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = $"音量 · {video.Name}",
+            Content = panel,
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closing)
+        {
+            var selected = Math.Clamp((int)Math.Round(slider.Value), 0, 100);
+            await SendAsync("video-volume", video.Path, selected.ToString());
+        }
+    }
 
     private void Wallpaper_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {

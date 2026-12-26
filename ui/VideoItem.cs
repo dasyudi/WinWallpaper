@@ -21,7 +21,8 @@ public sealed class VideoItem : INotifyPropertyChanged
     public string PlaceholderGlyph => IsImage ? "\uEB9F" : "\uE714";
     public int Fit { get; private set; }
     public bool Muted { get; private set; } = true;
-    internal void SetPreferences(WallpaperPreferences preferences) { Fit = preferences.Fit; Muted = preferences.Muted; }
+    public int Volume { get; private set; } = 100;
+    internal void SetPreferences(WallpaperPreferences preferences) { Fit = preferences.Fit; Muted = preferences.Muted; Volume = preferences.Volume; }
     private ImageSource? thumbnail;
     public ImageSource? Thumbnail { get => thumbnail; private set { thumbnail = value; Changed(nameof(Thumbnail)); } }
     private string details;
@@ -47,19 +48,42 @@ public sealed class VideoItem : INotifyPropertyChanged
     public Task LoadThumbnailAsync(CancellationToken cancellationToken = default, bool force = false) =>
         thumbnailRequest.LoadAsync(cancellationToken, force);
 
+    internal void EvictThumbnail()
+    {
+        if (thumbnail is null) return;
+        Thumbnail = null;
+        thumbnailRequest.Evict();
+    }
+
     private async Task<bool> LoadThumbnailCoreAsync(CancellationToken cancellationToken)
     {
         try
         {
-            var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
-            var properties = await file.GetBasicPropertiesAsync().AsTask(cancellationToken);
-            var details = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {properties.Size / 1048576.0:0.#} MB";
-            using var stream = await file.GetThumbnailAsync(IsImage ? ThumbnailMode.PicturesView : ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
-                .AsTask(cancellationToken);
+            var (details, stream) = await Task.Run(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sizeBytes = new FileInfo(Path).Length;
+                var computed = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {sizeBytes / 1048576.0:0.#} MB";
+                var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
+                var thumb = await file.GetThumbnailAsync(IsImage ? ThumbnailMode.PicturesView : ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
+                    .AsTask(cancellationToken);
+                return (computed, thumb);
+            }, cancellationToken);
+            using var ownedStream = stream;
             cancellationToken.ThrowIfCancellationRequested();
-            if (stream is null) { Details = details; return false; }
-            var image = new BitmapImage { DecodePixelWidth = 480 };
-            await image.SetSourceAsync(stream).AsTask(cancellationToken);
+            if (ownedStream is null) { Details = details; return false; }
+            var image = new BitmapImage();
+            if (ownedStream.OriginalHeight > ownedStream.OriginalWidth)
+            {
+                if (ownedStream.OriginalHeight > 0)
+                    image.DecodePixelHeight = Math.Min(480, (int)ownedStream.OriginalHeight);
+            }
+            else
+            {
+                if (ownedStream.OriginalWidth > 0)
+                    image.DecodePixelWidth = Math.Min(480, (int)ownedStream.OriginalWidth);
+            }
+            await image.SetSourceAsync(ownedStream).AsTask(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Details = details;
             Thumbnail = image;

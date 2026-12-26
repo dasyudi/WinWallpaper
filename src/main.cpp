@@ -6,7 +6,7 @@
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
     using namespace qj;
     HANDLE mutex{};
-    bool comStarted{}, mediaStarted{};
+    bool comStarted{};
     int exitCode = 1;
     Options options;
     try {
@@ -29,6 +29,15 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
                 Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化后台测试失败");
                 comStarted = true;
                 const int result = RunSettingsTest(fs::path(arguments[++i]));
+                ShutdownMediaFoundation();
+                CoUninitialize();
+                return result;
+            }
+            else if (arg == L"--audio-test" && i + 2 < arguments.size()) {
+                Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化音频测试失败");
+                comStarted = true;
+                const int result = RunAudioTest(fs::path(arguments[i + 1]), fs::path(arguments[i + 2]));
+                ShutdownMediaFoundation();
                 CoUninitialize();
                 return result;
             }
@@ -61,7 +70,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             throw Failure(L"测试需要 --smoke-test 视频路径 --output 报告目录", E_INVALIDARG);
         if (!options.dataDirectory.empty() && !options.testSession) throw Failure(L"独立设置目录仅用于测试会话", E_INVALIDARG);
         if (!options.smoke) {
-            mutex = CreateMutexW(nullptr, FALSE, options.testSession ? L"Local\\DynamicWallpaper.UITest" : L"Local\\DynamicWallpaper.0.1");
+            mutex = CreateMutexW(nullptr, FALSE, options.testSession ? L"Local\\DynamicWallpaper.UITest" : CoreMutexName);
             if (!mutex) throw Failure(L"创建单实例锁失败", HRESULT_FROM_WIN32(GetLastError()));
             if (GetLastError() == ERROR_ALREADY_EXISTS) {
                 if (options.tray && action == MsgShow) { CloseHandle(mutex); return 0; }
@@ -75,8 +84,6 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
         }
         Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), L"初始化 Windows 组件失败");
         comStarted = true;
-        Check(MFStartup(MF_VERSION, MFSTARTUP_FULL), L"初始化 Windows 媒体组件失败（Windows N 需要媒体功能包）");
-        mediaStarted = true;
         { App app(std::move(options)); exitCode = app.Run(); }
     } catch (const Failure& error) {
         const auto message = error.message + L"\n" + Hex(error.code);
@@ -87,7 +94,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
         if (options.tray) OutputDebugStringW(message);
         else MessageBoxW(nullptr, message, AppName, MB_OK | MB_ICONERROR);
     }
-    if (mediaStarted) MFShutdown();
+    ShutdownMediaFoundation();
     if (comStarted) CoUninitialize();
     if (mutex) CloseHandle(mutex);
     return exitCode;

@@ -1,6 +1,6 @@
-﻿param([string]$Version = '0.1.0', [switch]$SkipBuild)
+﻿param([string]$Version = '0.1.1-beta.1', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z。' }
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw '版本格式应为 x.y.z 或 x.y.z-预发布标签。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
 $application = Join-Path $PSScriptRoot 'build\Release\application'
 foreach ($executable in @('WinWallpaper.exe', 'WinWallpaper.Core.exe')) {

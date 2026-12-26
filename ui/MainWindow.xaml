@@ -157,9 +157,21 @@
                                 <TextBlock Text="当前桌面" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <TextBlock x:Name="CurrentTitle" Text="还没有设置壁纸" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" MaxLines="1" />
                                 <TextBlock x:Name="PlaybackStatus" Text="导入图片或视频，设为桌面壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <Button x:Name="PauseButton" Click="Pause_Click" IsEnabled="False"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon x:Name="PauseIcon" Glyph="&#xE769;" Style="{StaticResource ButtonIcon}" /><TextBlock x:Name="PauseLabel" Text="暂停" VerticalAlignment="Center" /></StackPanel></Button>
                                     <Button x:Name="StopButton" Content="取消应用" Click="Stop_Click" IsEnabled="False" />
+                                    <StackPanel x:Name="CurrentVolumePanel" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                        <Button x:Name="CurrentMuteButton" Click="CurrentMute_Click" IsEnabled="False" ToolTipService.ToolTip="静音 / 恢复声音" AutomationProperties.Name="静音或恢复声音">
+                                            <FontIcon x:Name="CurrentMuteIcon" Glyph="&#xE74F;" Style="{StaticResource ButtonIcon}" />
+                                        </Button>
+                                        <Slider x:Name="CurrentVolumeSlider" Width="120" Minimum="0" Maximum="100" StepFrequency="1"
+                                            VerticalAlignment="Center" IsEnabled="False" AutomationProperties.Name="当前壁纸音量"
+                                            ValueChanged="CurrentVolumeSlider_ValueChanged"
+                                            PointerCaptureLost="CurrentVolumeSlider_PointerCaptureLost"
+                                            KeyUp="CurrentVolumeSlider_KeyUp" />
+                                        <TextBlock x:Name="CurrentVolumeLabel" Width="40" Text="100%" VerticalAlignment="Center"
+                                            Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
