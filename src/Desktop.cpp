@@ -13,12 +13,11 @@ BOOL CALLBACK FindShellWindows(HWND window, LPARAM data) {
     }
     return TRUE;
 }
-bool CoversRectangle(const RECT& frame, const RECT& area) {
-    return frame.left <= area.left + 2 && frame.top <= area.top + 2 &&
-        frame.right >= area.right - 2 && frame.bottom >= area.bottom - 2;
+bool CoversRectangle(const RECT& frame, const RECT& area, LONG tolerance = 2) {
+    return frame.left <= area.left + tolerance && frame.top <= area.top + tolerance &&
+        frame.right >= area.right - tolerance && frame.bottom >= area.bottom - tolerance;
 }
 bool IsCoverageCandidate(HWND window, DWORD ownProcess) {
-    if (!window || !IsWindowVisible(window) || IsIconic(window)) return false;
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
     if (pid == ownProcess) return false;
@@ -29,7 +28,9 @@ bool IsCoverageCandidate(HWND window, DWORD ownProcess) {
         if (GetLayeredWindowAttributes(window, &color, &alpha, &flags) &&
             ((flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 255))) return false;
     }
-    const auto name = WindowClass(window);
+    wchar_t classBuffer[64]{};
+    GetClassNameW(window, classBuffer, ARRAYSIZE(classBuffer));
+    const std::wstring_view name(classBuffer);
     if (name == L"Progman" || name == L"WorkerW" || name == L"Shell_TrayWnd" || name == L"Shell_SecondaryTrayWnd")
         return false;
     BOOL cloaked{};
@@ -37,11 +38,21 @@ bool IsCoverageCandidate(HWND window, DWORD ownProcess) {
         return false;
     return true;
 }
-DesktopCoverage WindowCoverage(HWND window, DWORD ownProcess, const MONITORINFO& primary) {
-    if (!IsCoverageCandidate(window, ownProcess)) return DesktopCoverage::None;
-    RECT frame{};
-    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
-        !GetWindowRect(window, &frame)) return DesktopCoverage::None;
+DesktopCoverage WindowCoverage(HWND window, DWORD ownProcess, const MONITORINFO& primary, bool* isCandidateOut = nullptr) {
+    if (isCandidateOut) *isCandidateOut = false;
+    if (!window || !IsWindowVisible(window) || IsIconic(window)) return DesktopCoverage::None;
+    if (isCandidateOut) {
+        const bool candidate = IsCoverageCandidate(window, ownProcess);
+        *isCandidateOut = candidate;
+        if (!candidate) return DesktopCoverage::None;
+    }
+    RECT rawFrame{};
+    if (!GetWindowRect(window, &rawFrame) || !CoversRectangle(rawFrame, primary.rcWork, 16))
+        return DesktopCoverage::None;
+    if (!isCandidateOut && !IsCoverageCandidate(window, ownProcess)) return DesktopCoverage::None;
+    RECT frame = rawFrame;
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))))
+        frame = rawFrame;
     if (CoversRectangle(frame, primary.rcMonitor)) return DesktopCoverage::Fullscreen;
     if (CoversRectangle(frame, primary.rcWork)) return DesktopCoverage::WorkArea;
     return DesktopCoverage::None;
@@ -107,30 +118,58 @@ DesktopCoverage GetWindowCoverage(HWND window, DWORD ownProcess) {
     if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary)) return DesktopCoverage::None;
     return WindowCoverage(window, ownProcess, primary);
 }
-DesktopCoverage GetDesktopCoverage(DWORD ownProcess) {
+DesktopCoverage GetDesktopCoverage(DWORD ownProcess, HWND* coveringWindow) {
+    const HMONITOR primaryMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     struct Search {
         DWORD ownProcess;
         MONITORINFO primary{sizeof(MONITORINFO)};
+        HWND skipFirst{};
+        HWND skipSecond{};
+        HWND matched{};
         DesktopCoverage coverage{DesktopCoverage::None};
     } search{ownProcess};
-    if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &search.primary))
+    if (!primaryMonitor || !GetMonitorInfoW(primaryMonitor, &search.primary)) {
+        if (coveringWindow) *coveringWindow = nullptr;
         return DesktopCoverage::None;
-    const HWND foreground = GetForegroundWindow();
-    search.coverage = WindowCoverage(foreground, ownProcess, search.primary);
-    if (search.coverage != DesktopCoverage::None) return search.coverage;
-    // Exclusive Direct3D can own the output while DWM still reports a windowed frame.
-    const auto primaryMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    if (IsCoverageCandidate(foreground, ownProcess) &&
-        MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) == primaryMonitor) {
-        QUERY_USER_NOTIFICATION_STATE notification{};
-        if (SUCCEEDED(SHQueryUserNotificationState(&notification)) && notification == QUNS_RUNNING_D3D_FULL_SCREEN)
-            return DesktopCoverage::Fullscreen;
     }
+    const HWND prevCovering = coveringWindow ? *coveringWindow : nullptr;
+    if (prevCovering && IsWindow(prevCovering)) {
+        const auto prevCoverage = WindowCoverage(prevCovering, ownProcess, search.primary);
+        if (prevCoverage != DesktopCoverage::None) {
+            *coveringWindow = prevCovering;
+            return prevCoverage;
+        }
+    }
+    const HWND foreground = GetForegroundWindow();
+    if (foreground && foreground != prevCovering) {
+        bool foregroundIsCandidate = false;
+        search.coverage = WindowCoverage(foreground, ownProcess, search.primary, &foregroundIsCandidate);
+        if (search.coverage != DesktopCoverage::None) {
+            if (coveringWindow) *coveringWindow = foreground;
+            return search.coverage;
+        }
+        // Exclusive Direct3D can own the output while DWM still reports a windowed frame.
+        if (foregroundIsCandidate && MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) == primaryMonitor) {
+            QUERY_USER_NOTIFICATION_STATE notification{};
+            if (SUCCEEDED(SHQueryUserNotificationState(&notification)) && notification == QUNS_RUNNING_D3D_FULL_SCREEN) {
+                if (coveringWindow) *coveringWindow = foreground;
+                return DesktopCoverage::Fullscreen;
+            }
+        }
+    }
+    search.skipFirst = foreground;
+    search.skipSecond = prevCovering;
     EnumWindows([](HWND window, LPARAM pointer) -> BOOL {
         auto& state = *reinterpret_cast<Search*>(pointer);
+        if (window == state.skipFirst || window == state.skipSecond) return TRUE;
         state.coverage = WindowCoverage(window, state.ownProcess, state.primary);
-        return state.coverage == DesktopCoverage::None;
+        if (state.coverage != DesktopCoverage::None) {
+            state.matched = window;
+            return FALSE;
+        }
+        return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
+    if (coveringWindow) *coveringWindow = search.matched;
     return search.coverage;
 }
 }

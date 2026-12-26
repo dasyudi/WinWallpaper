@@ -52,4 +52,14 @@ internal sealed class ThumbnailLoadRequest(Func<CancellationToken, Task<bool>> l
         }
         finally { lock (sync) loading = null; }
     }
+
+    public void Evict()
+    {
+        lock (sync)
+        {
+            if (loading is not null) return;
+            loaded = false;
+            retryAfter = default;
+        }
+    }
 }

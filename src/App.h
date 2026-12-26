@@ -34,6 +34,7 @@ public:
     const std::wstring& LastError() const { return lastError_; }
     friend class SmokeTest;
     friend int RunSettingsTest(const fs::path& directory);
+    friend int RunAudioTest(const fs::path& video, const fs::path& directory);
     friend int RunPausedSwitchTest(const fs::path& video, const fs::path& directory);
     friend int RunDesktopSwitchTest(const fs::path& first, const fs::path& second, const fs::path& directory);
 private:
@@ -45,6 +46,7 @@ private:
     };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
+    static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
     void RegisterClasses();
     void Import(const std::vector<fs::path>& paths);
@@ -53,6 +55,7 @@ private:
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
     bool RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& paths, bool batch);
     void SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences);
+    void ReloadAudioMode();
     void AddTray();
     void UpdateTray();
     void TrayMenu();
@@ -62,8 +65,8 @@ private:
     void RecoverDesktop();
     void HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error);
     bool ApplyWallpaper(const fs::path& path, const DesktopTarget* target);
-    void OpenWallpaper();
-    void OpenWallpaperOn(const DesktopTarget& target);
+    void OpenWallpaper(double startTime = 0.0);
+    void OpenWallpaperOn(const DesktopTarget& target, double startTime = 0.0);
     void RetainCurrentWallpaper();
     void CloseLoadedWallpaper();
     void DiscardRetainedWallpaper();
@@ -71,6 +74,12 @@ private:
     bool HasRetainedWallpaper() const;
     void CommitWallpaper();
     void FailPlayback(const Failure& error);
+    bool ShouldCheckDesktopCoverage() const;
+    bool NeedsPolicyTimer() const;
+    void UpdatePolicyTimer();
+    void UpdateWinEventHooks(bool enabled);
+    bool StartupCacheFresh() const;
+    StartupState CurrentStartupState();
     const fs::path& PlaybackPath() const { return pendingVideo_.empty() ? settings_.active : pendingVideo_; }
     void HandleFailure(const Failure& error, bool command);
     std::wstring Status() const;
@@ -81,20 +90,24 @@ private:
     PauseReason currentReason_{PauseReason::None};
     std::unique_ptr<Player> player_ = std::make_unique<Player>();
     RetainedWallpaper retained_;
-    HWND controller_{}, wallpaper_{};
+    HWND controller_{}, wallpaper_{}, lastCoveringWindow_{};
     HICON icon_{};
     HPOWERNOTIFY sessionPowerNotify_{};
+    HWINEVENTHOOK winEventHooks_[3]{};
     UINT generation_{}, lastGeneration_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
-    bool stopping_{}, exiting_{}, autoUnloaded_{};
+    bool stopping_{}, exiting_{}, autoUnloaded_{}, policyTimerActive_{}, winEventHooksActive_{};
+    bool audioReloading_{}, statusDirty_{true};
     DesktopRecovery desktopRecovery_{DesktopRecovery::None};
-    ULONGLONG recoveryAt_{}, playbackReadyBy_{};
+    ULONGLONG recoveryAt_{}, playbackReadyBy_{}, startupCheckedAt_{};
     UINT recoveryAttempts_{};
+    StartupState cachedStartup_{StartupState::Disabled};
+    WPARAM snapshotRevision_{};
     fs::path pendingVideo_, failedVideo_;
     bool failedVideoMissing_{};
     struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}; } importResult_;
     std::wstring lastError_, lastCommandError_;
-    std::string lastSnapshot_;
+    std::string lastSnapshotBody_;
     std::unique_ptr<SmokeTest> smoke_;
 };
 inline constexpr UINT IdPause = 102, IdStop = 103, IdLibrary = 109, IdExit = 110;

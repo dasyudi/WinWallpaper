@@ -138,4 +138,17 @@ public sealed class ThumbnailLoadingTests
         await queue.RunAsync(_ => { ++reads; return Task.CompletedTask; }, CancellationToken.None);
         Assert.AreEqual(1, reads);
     }
+
+    [TestMethod]
+    public async Task EvictedLoadCanReloadWithoutForce()
+    {
+        var calls = 0;
+        var request = new ThumbnailLoadRequest(_ => Task.FromResult(++calls >= 1));
+        await request.LoadAsync();
+        await request.LoadAsync();
+        Assert.AreEqual(1, calls);
+        request.Evict();
+        await request.LoadAsync();
+        Assert.AreEqual(2, calls);
+    }
 }

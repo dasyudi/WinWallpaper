@@ -9,6 +9,8 @@
 #include <functional>
 #include <thread>
 #include <dxgi1_4.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
 
 namespace qj {
 namespace {
@@ -391,7 +393,7 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
         fs::copy_file(candidate, first);
         std::ofstream(invalid) << "Invalid video";
         app.settings_.videos = {first, candidate, invalid};
-        app.settings_.SetPreferences(candidate, {false, FitMode::Fit});
+        app.settings_.SetPreferences(candidate, {false, 100, FitMode::Fit});
         if (!app.ApplyWallpaper(first, &desktop) ||
             !waitFor([&] { return SameVideoPath(app.settings_.active, first); }, GetTickCount64() + 5000))
             throw Failure(L"切换测试未能开始播放原壁纸", E_FAIL);
@@ -656,19 +658,24 @@ int RunSettingsTest(const fs::path& directory) {
         value = Settings::Load(data);
         Expect(!value.PreferencesFor(first).mute && value.PreferencesFor(first).fit == FitMode::Fit &&
             !value.PreferencesFor(second).mute && value.PreferencesFor(second).fit == FitMode::Fit, "legacy global fit and mute migrate to each existing wallpaper");
-        value.SetPreferences(first, {false, FitMode::Stretch});
-        value.SetPreferences(second, {true, FitMode::Fill});
+        value.SetPreferences(first, {false, 100, FitMode::Stretch});
+        value.SetPreferences(second, {true, 100, FitMode::Fill});
         value.Save(data);
         auto loaded = Settings::Load(data);
         Expect(loaded.PreferencesFor(first).fit == FitMode::Stretch && !loaded.PreferencesFor(first).mute &&
-            loaded.PreferencesFor(second).fit == FitMode::Fill && loaded.PreferencesFor(second).mute, "different wallpaper preferences survive a save and reload");
+            loaded.PreferencesFor(first).volume == 100 &&
+            loaded.PreferencesFor(second).fit == FitMode::Fill && loaded.PreferencesFor(second).mute &&
+            loaded.PreferencesFor(second).volume == 100, "different wallpaper preferences survive a save and reload");
         Expect(!loaded.pauseFullscreen && loaded.releaseOnCover && loaded.manualPaused, "wallpaper preferences leave global behavior unchanged");
         auto upper = first.wstring(); std::transform(upper.begin(), upper.end(), upper.begin(), towupper);
         Expect(loaded.PreferencesFor(upper).fit == FitMode::Stretch, "wallpaper preference lookup follows Windows case-insensitive paths");
+        CheckWin(WritePrivateProfileStringW(L"Wallpaper0", L"Volume", nullptr, (data / L"settings.ini").c_str()), L"准备旧版音量迁移测试失败");
         CheckWin(WritePrivateProfileStringW(L"Wallpaper1", L"Fit", L"99", (data / L"settings.ini").c_str()), L"准备损坏适配设置失败");
         CheckWin(WritePrivateProfileStringW(L"Wallpaper1", L"Mute", L"invalid", (data / L"settings.ini").c_str()), L"准备损坏静音设置失败");
+        CheckWin(WritePrivateProfileStringW(L"Wallpaper1", L"Volume", L"150", (data / L"settings.ini").c_str()), L"准备损坏音量设置失败");
         const auto invalid = Settings::Load(data);
         Expect(invalid.PreferencesFor(second).fit == FitMode::Fit && !invalid.PreferencesFor(second).mute &&
+            invalid.PreferencesFor(second).volume == 100 && invalid.PreferencesFor(first).volume == 100 &&
             invalid.PreferencesFor(first).fit == FitMode::Stretch, "invalid individual values fall back without changing neighboring wallpapers");
         value.Save(data);
         App app(Options{.testSession = true, .dataDirectory = data});
@@ -677,15 +684,18 @@ int RunSettingsTest(const fs::path& directory) {
             app.settings_.PreferencesFor(first).fit == FitMode::Stretch && !app.settings_.PreferencesFor(first).mute,
             "editing inactive wallpaper fit preserves its mute and the current wallpaper");
         app.ReceiveCommand(L"video-mute\n" + second.wstring() + L"\n0");
-        Expect(!app.settings_.PreferencesFor(second).mute && app.settings_.PreferencesFor(second).fit == FitMode::Stretch,
-            "separate mute command preserves the latest fit selection");
+        app.ReceiveCommand(L"video-volume\n" + second.wstring() + L"\n45");
+        Expect(!app.settings_.PreferencesFor(second).mute && app.settings_.PreferencesFor(second).volume == 45 &&
+            app.settings_.PreferencesFor(second).fit == FitMode::Stretch && app.settings_.PreferencesFor(first).volume == 100,
+            "separate mute and volume commands preserve the latest fit selection and other wallpapers");
         app.ReceiveCommand(L"video-fit\n" + first.wstring() + L"\n1");
         app.ReceiveCommand(L"video-mute\n" + first.wstring() + L"\n1");
         Expect(app.settings_.PreferencesFor(first).mute && app.settings_.PreferencesFor(first).fit == FitMode::Fit &&
-            !app.settings_.PreferencesFor(second).mute, "editing the current wallpaper does not modify another wallpaper");
+            !app.settings_.PreferencesFor(second).mute && app.settings_.PreferencesFor(second).volume == 45, "editing the current wallpaper does not modify another wallpaper");
         app.settings_.active = second; app.PublishStatus();
         fs::copy_file(data / L"status.json", directory / L"settings-status.json", fs::copy_options::overwrite_existing);
-        Expect(!app.settings_.PreferencesFor(app.PlaybackPath()).mute && app.settings_.PreferencesFor(app.PlaybackPath()).fit == FitMode::Stretch,
+        Expect(!app.settings_.PreferencesFor(app.PlaybackPath()).mute && app.settings_.PreferencesFor(app.PlaybackPath()).volume == 45 &&
+            app.settings_.PreferencesFor(app.PlaybackPath()).fit == FitMode::Stretch,
             "switching wallpaper selection restores that wallpaper's preferences");
         app.settings_.active = first;
         const auto Rejected = [&](const std::wstring& command) {
@@ -693,6 +703,10 @@ int RunSettingsTest(const fs::path& directory) {
             return false;
         };
         Expect(Rejected(L"video-fit\n" + second.wstring() + L"\n3") && Rejected(L"video-mute\n" + second.wstring() + L"\n2") &&
+            Rejected(L"video-volume\n" + second.wstring() + L"\n-1") &&
+            Rejected(L"video-volume\n" + second.wstring() + L"\n101") &&
+            Rejected(L"video-volume\n" + second.wstring() + L"\n01") &&
+            Rejected(L"video-volume\n" + second.wstring() + L"\nabc") &&
             Rejected(L"video-fit\n" + second.wstring() + L"\n0\nextra"), "invalid per-wallpaper command values and extra arguments are rejected");
         Expect(Rejected(L"video-mute\n" + (data / L"unknown.mp4").wstring() + L"\n1"), "wallpapers outside the library cannot acquire settings");
         fs::create_directory(data / L"settings.pending.ini");
@@ -723,8 +737,8 @@ int RunSettingsTest(const fs::path& directory) {
         const auto missingImage = data / L"移动图片.png", missingVideo = data / L"移动视频.mp4";
         const auto movedImage = newRoot / missingImage.filename(), movedVideo = newRoot / missingVideo.filename();
         app.settings_.videos.insert(app.settings_.videos.end(), {missingImage, missingVideo});
-        app.SetWallpaperPreferences(missingImage, {true, FitMode::Fit});
-        app.SetWallpaperPreferences(missingVideo, {false, FitMode::Stretch});
+        app.SetWallpaperPreferences(missingImage, {true, 100, FitMode::Fit});
+        app.SetWallpaperPreferences(missingVideo, {false, 65, FitMode::Stretch});
         { std::ofstream file(movedImage, std::ios::binary); }
         const auto repair = L"relocate-batch\n" + missingImage.wstring() + L"\n" + movedImage.wstring() +
             L"\n" + missingVideo.wstring() + L"\n" + movedVideo.wstring();
@@ -756,10 +770,12 @@ int RunSettingsTest(const fs::path& directory) {
         app.Import({image});
         app.ReceiveCommand(L"video-fit\n" + image.wstring() + L"\n1");
         app.ReceiveCommand(L"video-mute\n" + image.wstring() + L"\n0");
+        app.ReceiveCommand(L"video-volume\n" + image.wstring() + L"\n20");
         loaded = Settings::Load(data);
         Expect(loaded.videos.size() == 2 && SameVideoPath(loaded.videos.back(), image) &&
-            loaded.PreferencesFor(image).fit == FitMode::Fit && loaded.PreferencesFor(image).mute,
-            "image import and per-wallpaper fit persist in a mixed library; image mute is ignored");
+            loaded.PreferencesFor(image).fit == FitMode::Fit && loaded.PreferencesFor(image).mute &&
+            loaded.PreferencesFor(image).volume == 100,
+            "image import and per-wallpaper fit persist in a mixed library; image mute and volume are ignored");
         loaded.active = image;
         loaded.Save(data);
         Expect(SameVideoPath(Settings::Load(data).active, image), "the active static wallpaper survives a restart");
@@ -817,16 +833,329 @@ int RunSettingsTest(const fs::path& directory) {
         imagePlayer.PaintImage(dc, bounds);
         Expect(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 7, 7) == RGB(255, 0, 0),
             "stretch covers the entire output");
+        const RECT dirty{4, 4, 8, 8};
+        SetPixel(dc, 0, 0, RGB(0, 255, 0));
+        imagePlayer.PaintImage(dc, bounds, &dirty);
+        Expect(imagePlayer.cachedBitmap_ != nullptr && GetPixel(dc, 0, 0) == RGB(0, 255, 0) &&
+            GetPixel(dc, 5, 5) == RGB(255, 0, 0),
+            "cached static image PaintImage blits only the dirty clip rectangle");
         SelectObject(dc, previous);
         DeleteObject(surface);
         DeleteDC(dc);
         imagePlayer.Close();
         Expect(!imagePlayer.IsImage() && !imagePlayer.IsReady(), "closing the static wallpaper releases the decoded image");
+        const auto quotedName = data / L" '单引号与前导空格'.mp4";
+        Settings specialPaths;
+        specialPaths.videos = {quotedName};
+        specialPaths.active = quotedName;
+        specialPaths.Save(data);
+        const auto reloadedSpecial = Settings::Load(data);
+        Expect(reloadedSpecial.videos.size() == 1 && reloadedSpecial.videos.front() == quotedName &&
+            reloadedSpecial.active == quotedName,
+            "quoted INI paths preserve leading spaces and single quotes across save and reload");
+        App coverageGate(Options{.testSession = true, .dataDirectory = data});
+        coverageGate.settings_.pauseFullscreen = true;
+        coverageGate.settings_.releaseOnCover = false;
+        coverageGate.settings_.active.clear();
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "idle core skips desktop window enumeration");
+        coverageGate.settings_.active = image;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "static image wallpaper skips desktop window enumeration");
+        coverageGate.settings_.active = first;
+        coverageGate.policy_.manual = false;
+        Expect(coverageGate.ShouldCheckDesktopCoverage(), "active video checks desktop coverage when automatic pause is enabled");
+        coverageGate.policy_.locked = true;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "locked session skips desktop window enumeration");
+        coverageGate.policy_.locked = false;
+        coverageGate.policy_.displayOff = true;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "display-off state skips desktop window enumeration");
+        coverageGate.policy_.displayOff = false;
+        coverageGate.policy_.suspended = true;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "suspended system skips desktop window enumeration");
+        coverageGate.policy_.suspended = false;
+        coverageGate.policy_.manual = true;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "manual pause skips desktop window enumeration when resource release is off");
+        coverageGate.settings_.releaseOnCover = true;
+        coverageGate.autoUnloaded_ = false;
+        Expect(coverageGate.ShouldCheckDesktopCoverage(), "manual pause still checks coverage while resources can be released");
+        coverageGate.autoUnloaded_ = true;
+        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "already-released manual pause skips desktop window enumeration");
+        Expect(!coverageGate.NeedsPolicyTimer(), "policy timer turns off when no coverage check, load timeout or desktop retry is active");
+        coverageGate.playbackReadyBy_ = GetTickCount64() + 5000;
+        Expect(coverageGate.NeedsPolicyTimer(), "pending video load timeout keeps policy timer active");
+        coverageGate.playbackReadyBy_ = 0;
+        coverageGate.autoUnloaded_ = false;
+        coverageGate.desktopRecovery_ = App::DesktopRecovery::SignIn;
+        Expect(coverageGate.NeedsPolicyTimer(), "pending desktop recovery keeps policy timer active");
+        coverageGate.desktopRecovery_ = App::DesktopRecovery::None;
+
+        app.PublishStatus();
+        const auto firstRevision = app.snapshotRevision_;
+        app.PublishStatus();
+        Expect(firstRevision != 0 && app.snapshotRevision_ == firstRevision && !app.statusDirty_ &&
+            app.OnController(nullptr, MsgSnapshot, firstRevision, 1) == 2 &&
+            app.OnController(nullptr, MsgSnapshot, 0, 0) == 1,
+            "unchanged status snapshots reuse their revision and fast-path revision-aware clients");
+        app.ReceiveCommand(L"coverage\n0");
+        Expect(app.snapshotRevision_ > firstRevision &&
+            app.OnController(nullptr, MsgSnapshot, firstRevision, 1) == 1 &&
+            app.OnController(nullptr, MsgSnapshot, app.snapshotRevision_, 1) == 2,
+            "mutating state advances the snapshot revision");
+
+        const auto largeImage = data / L"大图预缩放.bmp";
+        {
+            constexpr int largeW = 2000, largeH = 1000;
+            constexpr int rowBytes = largeW * 3;
+            constexpr int dataBytes = rowBytes * largeH;
+            constexpr int fileBytes = 54 + dataBytes;
+            unsigned char header[54]{
+                0x42, 0x4d,
+                static_cast<unsigned char>(fileBytes), static_cast<unsigned char>(fileBytes >> 8),
+                static_cast<unsigned char>(fileBytes >> 16), static_cast<unsigned char>(fileBytes >> 24),
+                0, 0, 0, 0, 54, 0, 0, 0,
+                40, 0, 0, 0,
+                static_cast<unsigned char>(largeW), static_cast<unsigned char>(largeW >> 8), 0, 0,
+                static_cast<unsigned char>(largeH), static_cast<unsigned char>(largeH >> 8), 0, 0,
+                1, 0, 24, 0, 0, 0, 0, 0,
+                static_cast<unsigned char>(dataBytes), static_cast<unsigned char>(dataBytes >> 8),
+                static_cast<unsigned char>(dataBytes >> 16), static_cast<unsigned char>(dataBytes >> 24)
+            };
+            std::vector<unsigned char> row(rowBytes);
+            for (int x = 0; x < largeW; ++x) row[static_cast<size_t>(x) * 3 + 2] = 200;
+            std::ofstream file(largeImage, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(header), sizeof(header));
+            for (int y = 0; y < largeH; ++y) file.write(reinterpret_cast<const char*>(row.data()), rowBytes);
+            if (!file) throw Failure(L"无法写入大图测试文件", E_FAIL);
+        }
+        Player scaledImagePlayer;
+        scaledImagePlayer.OpenImage(largeImage, {400, 300});
+        Expect(scaledImagePlayer.Width() == 2000 && scaledImagePlayer.Height() == 1000 &&
+            scaledImagePlayer.DecodedWidth() == 600 && scaledImagePlayer.DecodedHeight() == 300 &&
+            scaledImagePlayer.imagePixels_.size() == 600U * 300U * 4U,
+            "oversized static wallpaper pre-scales to target physical cover resolution while preserving native dimensions");
+
+        {
+            Player firstGpu, secondGpu;
+            const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+            if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &firstGpu.device_, nullptr, nullptr))) {
+                ComPtr<IDXGIDevice> dxgi;
+                Check(firstGpu.device_.As(&dxgi), L"读取测试 DXGI 设备失败");
+                Check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&firstGpu.composition_)), L"创建测试合成设备失败");
+                firstGpu.adapterName_ = L"SharedAdapter";
+                secondGpu.ShareGraphicsFrom(firstGpu);
+                Expect(secondGpu.device_.Get() == firstGpu.device_.Get() &&
+                    secondGpu.composition_.Get() == firstGpu.composition_.Get() &&
+                    secondGpu.AdapterName() == L"SharedAdapter",
+                    "seamless video transition shares the D3D11 and DirectComposition devices");
+                secondGpu.Open(nullptr, nullptr, 0, image, true, FitMode::Fill);
+                Expect(!secondGpu.device_ && !secondGpu.composition_ && secondGpu.IsImage(),
+                    "switching from video to static image releases shared D3D11 and DirectComposition references");
+            }
+        }
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;
     } catch (const std::exception& error) {
         report << "FAIL " << error.what() << '\n'; failed = true;
+    }
+    report << (failed ? "RESULT FAIL\n" : "RESULT PASS\n");
+    report.flush();
+    return failed || !report ? 1 : 0;
+}
+namespace {
+struct AudioSessionCounts {
+    UINT active{};
+    UINT inactive{};
+    bool hasRenderEndpoint{};
+};
+AudioSessionCounts CountProcessAudioSessions(DWORD targetPid) {
+    AudioSessionCounts counts;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
+        return counts;
+    ComPtr<IMMDeviceCollection> devices;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices)
+        return counts;
+    UINT deviceCount = 0;
+    if (FAILED(devices->GetCount(&deviceCount)) || deviceCount == 0)
+        return counts;
+    counts.hasRenderEndpoint = true;
+    for (UINT d = 0; d < deviceCount; ++d) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(devices->Item(d, &device)) || !device) continue;
+        ComPtr<IAudioSessionManager2> manager;
+        if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(manager.GetAddressOf()))) || !manager) continue;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        if (FAILED(manager->GetSessionEnumerator(&sessions)) || !sessions) continue;
+        int sessionCount = 0;
+        if (FAILED(sessions->GetCount(&sessionCount))) continue;
+        for (int s = 0; s < sessionCount; ++s) {
+            ComPtr<IAudioSessionControl> control;
+            if (FAILED(sessions->GetSession(s, &control)) || !control) continue;
+            AudioSessionState state{};
+            if (FAILED(control->GetState(&state)) || state == AudioSessionStateExpired) continue;
+            ComPtr<IAudioSessionControl2> control2;
+            if (FAILED(control.As(&control2)) || !control2) continue;
+            DWORD pid = 0;
+            if (SUCCEEDED(control2->GetProcessId(&pid)) && pid == targetPid) {
+                if (state == AudioSessionStateActive) ++counts.active;
+                else if (state == AudioSessionStateInactive) ++counts.inactive;
+            }
+        }
+    }
+    return counts;
+}
+}
+int RunAudioTest(const fs::path& video, const fs::path& directory) {
+    fs::create_directories(directory);
+    std::ofstream report(directory / L"audio-test.txt", std::ios::trunc);
+    if (!report) return 1;
+    bool failed{};
+    const auto Expect = [&](bool condition, const char* name) {
+        report << (condition ? "PASS " : "FAIL ") << name << '\n';
+        report.flush();
+        if (!condition) failed = true;
+    };
+    try {
+        struct HiddenHost {
+            HWND handle = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
+                WS_POPUP, 0, 0, 320, 180, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            ~HiddenHost() { if (handle) DestroyWindow(handle); }
+        } host;
+        CheckWin(host.handle != nullptr, L"创建音频测试宿主窗口失败");
+        const auto data = fs::absolute(directory / (L"audio-data-" + std::to_wstring(GetCurrentProcessId()) +
+            L"-" + std::to_wstring(GetTickCount64())));
+        const auto input = fs::absolute(video);
+        App app(Options{.testSession = true, .dataDirectory = data});
+        app.RegisterClasses();
+        app.controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, L"Wallpaper.Controller.UITest", L"", WS_POPUP,
+            0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), &app);
+        CheckWin(app.controller_ != nullptr, L"创建音频测试控制窗口失败");
+        const DesktopTarget desktop{host.handle, host.handle, RECT{0, 0, 320, 180}, false};
+        app.settings_.videos = {input};
+        app.settings_.pauseFullscreen = false;
+        app.settings_.SetPreferences(input, {true, 100, FitMode::Fill});
+        const DWORD selfPid = GetCurrentProcessId();
+
+        const auto pump = [&](const std::function<bool()>& done, ULONGLONG timeoutMs) {
+            const auto deadline = GetTickCount64() + timeoutMs;
+            while (GetTickCount64() < deadline) {
+                MSG msg{};
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (done()) return true;
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+            }
+            return done();
+        };
+
+        // 1. Muted (volume 100) => zero audio pipeline, zero active WASAPI render streams, NV12 fit modes.
+        Expect(app.ApplyWallpaper(input, &desktop), "start muted AAC video");
+        Expect(pump([&] { return app.player_->IsReady() && app.player_->Time() > 0.15; }, 8000),
+            "muted AAC video plays video frames without audio module");
+        const bool nv12Active = app.player_->UsesNv12Output();
+        report << "INFO video_output_format=" << (nv12Active ? "NV12" : "B8G8R8A8_UNORM") << '\n';
+        for (const auto fit : {FitMode::Fit, FitMode::Stretch, FitMode::Fill}) app.player_->SetFit(fit);
+        Expect(app.player_->IsReady() && app.LastError().empty(),
+            "all fit modes apply cleanly on active video output format");
+        const auto mutedCounts = CountProcessAudioSessions(selfPid);
+        report << "INFO render_endpoint=" << (mutedCounts.hasRenderEndpoint ? 1 : 0)
+            << " muted_active=" << mutedCounts.active << " muted_inactive=" << mutedCounts.inactive << '\n';
+        Expect(!app.player_->HasAudioPipeline() && !app.player_->EngineHasAudio(),
+            "muted video strips the audio stream and disables audio pipeline");
+        if (mutedCounts.hasRenderEndpoint)
+            Expect(mutedCounts.active == 0, "muted video has zero active WASAPI render streams");
+        else report << "SKIP no active audio render endpoint\n";
+
+        // 2. Unmuted with volume == 0 => zero audio pipeline, zero active WASAPI render streams.
+        app.Stop();
+        app.settings_.videos = {input};
+        app.settings_.SetPreferences(input, {false, 0, FitMode::Fill});
+        Expect(app.ApplyWallpaper(input, &desktop), "start volume-0 AAC video");
+        Expect(pump([&] { return app.player_->IsReady() && app.player_->Time() > 0.15; }, 8000),
+            "volume-0 AAC video plays video frames without audio module");
+        const auto zeroCounts = CountProcessAudioSessions(selfPid);
+        report << "INFO vol_zero_active=" << zeroCounts.active << " vol_zero_inactive=" << zeroCounts.inactive << '\n';
+        Expect(!app.player_->HasAudioPipeline() && !app.player_->EngineHasAudio(),
+            "volume-0 video strips the audio stream and disables audio pipeline");
+        if (zeroCounts.hasRenderEndpoint)
+            Expect(zeroCounts.active == 0, "volume-0 video has zero active WASAPI render streams");
+
+        // 3. Runtime volume 0 -> 60 => seamlessly enables audio pipeline and activates WASAPI render stream.
+        app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n60");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && app.player_->HasAudioPipeline(); }, 8000),
+            "raising volume from 0 to 60 reloads with audio pipeline enabled");
+        pump([&] { return app.player_->Time() > 0.15; }, 2000);
+        pump([] { return false; }, 250);
+        Expect(app.player_->EngineHasAudio() && app.player_->Volume() == 60 &&
+            std::abs(app.player_->engine_->GetVolume() - 0.6) < 0.02,
+            "audio-enabled player reports audio track and 60% volume");
+        const auto vol60Counts = CountProcessAudioSessions(selfPid);
+        report << "INFO vol_60_active=" << vol60Counts.active << " vol_60_inactive=" << vol60Counts.inactive << '\n';
+        if (vol60Counts.hasRenderEndpoint)
+            Expect(vol60Counts.active >= 1, "audio-enabled playback activates a WASAPI render stream");
+
+        // 4. Runtime volume 60 -> 25 => updates in-place without rebuilding engine.
+        const UINT genBefore = app.generation_;
+        app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n25");
+        Expect(app.generation_ == genBefore && !app.audioReloading_ &&
+            std::abs(app.player_->engine_->GetVolume() - 0.25) < 0.02,
+            "changing non-zero volume updates gain in place without rebuilding player");
+
+        // 5. Runtime volume 25 -> 0 => shuts down audio pipeline and drops active WASAPI streams to 0.
+        app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n0");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && !app.player_->HasAudioPipeline(); }, 8000),
+            "setting volume to 0 reloads and shuts down audio pipeline");
+        pump([] { return false; }, 250);
+        const auto backZeroCounts = CountProcessAudioSessions(selfPid);
+        report << "INFO back_zero_active=" << backZeroCounts.active << " back_zero_inactive=" << backZeroCounts.inactive << '\n';
+        Expect(!app.player_->EngineHasAudio(), "volume-0 reload removes audio track from engine");
+        if (backZeroCounts.hasRenderEndpoint)
+            Expect(backZeroCounts.active == 0, "returning volume to 0 leaves zero active WASAPI render streams");
+
+        // 6. Runtime volume 0 -> 80 then mute => shuts down audio pipeline and drops active WASAPI streams to 0.
+        app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n80");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && app.player_->HasAudioPipeline(); }, 8000),
+            "raising volume back to 80 enables audio pipeline");
+        app.ReceiveCommand(L"video-mute\n" + input.wstring() + L"\n1");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && !app.player_->HasAudioPipeline(); }, 8000),
+            "muting active audio video reloads and shuts down audio pipeline");
+        pump([] { return false; }, 250);
+        const auto backMutedCounts = CountProcessAudioSessions(selfPid);
+        report << "INFO back_muted_active=" << backMutedCounts.active << " back_muted_inactive=" << backMutedCounts.inactive << '\n';
+        Expect(!app.player_->EngineHasAudio(), "mute reload removes audio track from engine");
+        if (backMutedCounts.hasRenderEndpoint)
+            Expect(backMutedCounts.active == 0, "muting leaves zero active WASAPI render streams");
+
+        // 7. Paused audio toggle preserves paused state across seamless audio reload.
+        app.ReceiveCommand(L"pause");
+        app.ReceiveCommand(L"video-mute\n" + input.wstring() + L"\n0");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && app.player_->HasAudioPipeline(); }, 8000) &&
+            app.player_->IsPaused(),
+            "enabling audio while paused reloads seamlessly and preserves pause");
+        app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n0");
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && !app.player_->HasAudioPipeline(); }, 8000) &&
+            app.player_->IsPaused() && !app.player_->EngineHasAudio(),
+            "setting volume to 0 while paused shuts down audio module and preserves pause");
+        pump([] { return false; }, 250);
+        const auto pausedZeroCounts = CountProcessAudioSessions(selfPid);
+        report << "INFO paused_zero_active=" << pausedZeroCounts.active << " paused_zero_inactive=" << pausedZeroCounts.inactive << '\n';
+        if (pausedZeroCounts.hasRenderEndpoint)
+            Expect(pausedZeroCounts.active == 0, "paused volume-0 reload leaves zero active WASAPI render streams");
+
+        Expect(!IsWindowVisible(host.handle) && app.LastError().empty(),
+            "audio test completes silently with no errors");
+        app.Stop();
+    } catch (const Failure& error) {
+        report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n';
+        failed = true;
+    } catch (const std::exception& error) {
+        report << "FAIL " << error.what() << '\n';
+        failed = true;
     }
     report << (failed ? "RESULT FAIL\n" : "RESULT PASS\n");
     report.flush();

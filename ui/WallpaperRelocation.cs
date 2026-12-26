@@ -6,6 +6,10 @@ internal static class WallpaperRelocation
 {
     internal static RelocationPlan Scan(string root, string[] library, CancellationToken token)
     {
+        // Confirm the chosen root folder itself exists and is readable before skipping restricted subdirectories.
+        using (var rootProbe = Directory.EnumerateFileSystemEntries(root).GetEnumerator())
+            _ = rootProbe.MoveNext();
+
         var comparer = StringComparer.OrdinalIgnoreCase;
         var imported = library.ToHashSet(comparer);
         var missingPaths = new List<string>();
@@ -30,7 +34,7 @@ internal static class WallpaperRelocation
         if (matches.Count > 0)
         {
             var options = new EnumerationOptions { RecurseSubdirectories = true,
-                AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+                AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
             foreach (var path in Directory.EnumerateFiles(root, "*", options))
             {
                 token.ThrowIfCancellationRequested();

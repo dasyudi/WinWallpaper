@@ -4,59 +4,97 @@
 
 namespace qj {
 namespace {
-std::string JsonString(const std::wstring& value) {
-    const int length = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-    std::string utf8(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), utf8.data(), length, nullptr, nullptr);
-    std::ostringstream escaped;
-    escaped << '"';
-    for (unsigned char ch : utf8) {
-        if (ch == '"' || ch == '\\') escaped << '\\' << ch;
-        else if (ch < 32) escaped << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(ch);
-        else escaped << ch;
+void AppendJsonString(std::string& output, const std::wstring& value) {
+    output.push_back('"');
+    if (!value.empty()) {
+        const int length = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+        std::string utf8(static_cast<size_t>(length), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), utf8.data(), length, nullptr, nullptr);
+        for (unsigned char ch : utf8) {
+            if (ch == '"' || ch == '\\') { output.push_back('\\'); output.push_back(static_cast<char>(ch)); }
+            else if (ch < 32) {
+                constexpr char hex[] = "0123456789abcdef";
+                output.append("\\u00", 4);
+                output.push_back(hex[ch >> 4]);
+                output.push_back(hex[ch & 0xF]);
+            } else output.push_back(static_cast<char>(ch));
+        }
     }
-    escaped << '"';
-    return escaped.str();
+    output.push_back('"');
 }
+}
+bool App::StartupCacheFresh() const {
+    if (options_.smoke || options_.testSession) return true;
+    return startupCheckedAt_ != 0 && (GetTickCount64() - startupCheckedAt_) < 5000;
+}
+StartupState App::CurrentStartupState() {
+    if (options_.smoke || options_.testSession) return StartupState::Disabled;
+    const ULONGLONG now = GetTickCount64();
+    if (startupCheckedAt_ && now - startupCheckedAt_ < 5000) return cachedStartup_;
+    cachedStartup_ = ReadStartupState();
+    startupCheckedAt_ = now ? now : 1;
+    return cachedStartup_;
 }
 void App::PublishStatus() {
     const bool hasVideoError = lastCommandError_.empty() && !failedVideo_.empty();
-    const auto startup = options_.smoke || options_.testSession ? StartupState::Disabled : ReadStartupState();
+    const auto startup = CurrentStartupState();
     const auto preferences = settings_.PreferencesFor(PlaybackPath());
-    std::ostringstream output;
-    output << "{\"Protocol\":" << ProtocolVersion << ",\"ProcessId\":" << GetCurrentProcessId()
-        << ",\"Version\":" << JsonString(Version) << ",\"Active\":" << JsonString(settings_.active.wstring())
-        << ",\"PendingVideo\":" << JsonString(pendingVideo_.wstring())
-        << ",\"Status\":" << JsonString(Status()) << ",\"Error\":" << JsonString(lastCommandError_.empty() ? lastError_ : lastCommandError_)
-        << ",\"ErrorVideo\":" << JsonString(hasVideoError ? failedVideo_.wstring() : L"")
-        << ",\"ErrorVideoMissing\":" << (hasVideoError && failedVideoMissing_ ? "true" : "false")
-        << ",\"Import\":{\"Added\":" << importResult_.added << ",\"Duplicate\":" << importResult_.duplicate
-        << ",\"Unavailable\":" << importResult_.unavailable << ",\"Invalid\":" << importResult_.invalid
-        << ",\"Full\":" << importResult_.full << '}'
-        << ",\"Running\":" << (wallpaper_ || autoUnloaded_ ? "true" : "false")
-        << ",\"ResourcesReleased\":" << (autoUnloaded_ ? "true" : "false")
-        << ",\"ManualPaused\":" << (policy_.manual ? "true" : "false")
-        << ",\"Muted\":" << (preferences.mute ? "true" : "false")
-        << ",\"PauseFullscreen\":" << (settings_.pauseFullscreen ? "true" : "false")
-        << ",\"ReleaseOnCover\":" << (settings_.releaseOnCover ? "true" : "false")
-        << ",\"Startup\":" << (startup != StartupState::Disabled ? "true" : "false")
-        << ",\"StartupNeedsUpdate\":" << (startup == StartupState::NeedsUpdate ? "true" : "false")
-        << ",\"Fit\":" << static_cast<int>(preferences.fit) << ",\"Videos\":[";
+    std::string body;
+    body.reserve(lastSnapshotBody_.size() + 256);
+    body.append("\"Protocol\":"); body.append(std::to_string(ProtocolVersion));
+    body.append(",\"ProcessId\":"); body.append(std::to_string(GetCurrentProcessId()));
+    body.append(",\"Version\":"); AppendJsonString(body, Version);
+    body.append(",\"Active\":"); AppendJsonString(body, settings_.active.wstring());
+    body.append(",\"PendingVideo\":"); AppendJsonString(body, pendingVideo_.wstring());
+    body.append(",\"Status\":"); AppendJsonString(body, Status());
+    body.append(",\"Error\":"); AppendJsonString(body, lastCommandError_.empty() ? lastError_ : lastCommandError_);
+    body.append(",\"ErrorVideo\":"); AppendJsonString(body, hasVideoError ? failedVideo_.wstring() : L"");
+    body.append(",\"ErrorVideoMissing\":"); body.append(hasVideoError && failedVideoMissing_ ? "true" : "false");
+    body.append(",\"Import\":{\"Added\":"); body.append(std::to_string(importResult_.added));
+    body.append(",\"Duplicate\":"); body.append(std::to_string(importResult_.duplicate));
+    body.append(",\"Unavailable\":"); body.append(std::to_string(importResult_.unavailable));
+    body.append(",\"Invalid\":"); body.append(std::to_string(importResult_.invalid));
+    body.append(",\"Full\":"); body.append(std::to_string(importResult_.full));
+    body.append("},\"Running\":"); body.append(wallpaper_ || autoUnloaded_ ? "true" : "false");
+    body.append(",\"ResourcesReleased\":"); body.append(autoUnloaded_ ? "true" : "false");
+    body.append(",\"ManualPaused\":"); body.append(policy_.manual ? "true" : "false");
+    body.append(",\"Muted\":"); body.append(preferences.mute ? "true" : "false");
+    body.append(",\"Volume\":"); body.append(std::to_string(preferences.volume));
+    body.append(",\"PauseFullscreen\":"); body.append(settings_.pauseFullscreen ? "true" : "false");
+    body.append(",\"ReleaseOnCover\":"); body.append(settings_.releaseOnCover ? "true" : "false");
+    body.append(",\"Startup\":"); body.append(startup != StartupState::Disabled ? "true" : "false");
+    body.append(",\"StartupNeedsUpdate\":"); body.append(startup == StartupState::NeedsUpdate ? "true" : "false");
+    body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(preferences.fit)));
+    body.append(",\"Videos\":[");
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
-        if (i) output << ',';
-        output << JsonString(settings_.videos[i].wstring());
+        if (i) body.push_back(',');
+        AppendJsonString(body, settings_.videos[i].wstring());
     }
-    output << "],\"VideoSettings\":[";
+    body.append("],\"VideoSettings\":[");
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
-        if (i) output << ',';
-        const auto item = settings_.PreferencesFor(settings_.videos[i]);
-        output << "{\"Muted\":" << (item.mute ? "true" : "false") << ",\"Fit\":" << static_cast<int>(item.fit) << '}';
+        if (i) body.push_back(',');
+        const auto item = settings_.PreferencesAt(i);
+        body.append("{\"Muted\":"); body.append(item.mute ? "true" : "false");
+        body.append(",\"Volume\":"); body.append(std::to_string(item.volume));
+        body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(item.fit)));
+        body.push_back('}');
     }
-    output << "]}";
-    const auto snapshot = output.str();
-    if (snapshot == lastSnapshot_ && IsFile(dataDirectory_ / L"status.json")) return;
-    WriteDataFile(dataDirectory_ / L"status.json", dataDirectory_ / L"status.pending.json", snapshot);
-    lastSnapshot_ = snapshot;
+    body.append("]}");
+    const auto statusFile = dataDirectory_ / L"status.json";
+    if (snapshotRevision_ != 0 && body == lastSnapshotBody_ && IsFile(statusFile)) {
+        statusDirty_ = false;
+        return;
+    }
+    if (++snapshotRevision_ == 0) snapshotRevision_ = 1;
+    std::string snapshot;
+    snapshot.reserve(body.size() + 32);
+    snapshot.append("{\"Revision\":");
+    snapshot.append(std::to_string(snapshotRevision_));
+    snapshot.push_back(',');
+    snapshot.append(body);
+    WriteDataFile(statusFile, dataDirectory_ / L"status.pending.json", snapshot, false);
+    lastSnapshotBody_ = std::move(body);
+    statusDirty_ = false;
 }
 bool App::ReceiveCommand(const std::wstring& text) {
     const auto command = ParseCommand(text);
@@ -90,8 +128,12 @@ bool App::ReceiveCommand(const std::wstring& text) {
         if (removingPending) {
             const bool restored = RestoreRetainedWallpaper();
             pendingVideo_.clear();
-            if (restored) RefreshPolicy();
-            else {
+            if (restored) {
+                const auto prefs = settings_.PreferencesFor(settings_.active);
+                if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+                    ReloadAudioMode();
+                RefreshPolicy();
+            } else {
                 Stop(false);
                 if (!settings_.active.empty()) Apply(settings_.active);
             }
@@ -125,13 +167,25 @@ bool App::ReceiveCommand(const std::wstring& text) {
         preferences.mute = argument() == L"1";
         SetWallpaperPreferences(PlaybackPath(), preferences); break;
     }
+    case CommandKind::Volume: {
+        if (IsImage(PlaybackPath())) break;
+        const int volume = std::stoi(argument());
+        if (PlaybackPath().empty()) { settings_.volume = volume; Save(); break; }
+        auto preferences = settings_.PreferencesFor(PlaybackPath());
+        preferences.volume = volume;
+        SetWallpaperPreferences(PlaybackPath(), preferences); break;
+    }
     case CommandKind::VideoMute:
+    case CommandKind::VideoVolume:
     case CommandKind::VideoFit: {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
             if (IsImage(path)) break;
             preferences.mute = command.arguments[1] == L"1";
+        } else if (command.kind == CommandKind::VideoVolume) {
+            if (IsImage(path)) break;
+            preferences.volume = std::stoi(command.arguments[1]);
         }
         else preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         SetWallpaperPreferences(path, preferences); break;
@@ -144,7 +198,9 @@ bool App::ReceiveCommand(const std::wstring& text) {
         RefreshPolicy(); Save(); break;
     case CommandKind::Startup:
         if (options_.smoke || options_.testSession) throw Failure(L"测试会话不修改系统启动项", E_ACCESSDENIED);
-        SetStartupEnabled(argument() == L"1"); break;
+        SetStartupEnabled(argument() == L"1");
+        startupCheckedAt_ = 0;
+        break;
     case CommandKind::Fit: {
         const auto fit = static_cast<FitMode>(argument()[0] - L'0');
         if (PlaybackPath().empty()) { settings_.fit = fit; Save(); break; }
@@ -153,25 +209,36 @@ bool App::ReceiveCommand(const std::wstring& text) {
         SetWallpaperPreferences(PlaybackPath(), preferences); break;
     }
     }
-    UpdateUi(); PublishStatus();
+    UpdateUi(); statusDirty_ = true; PublishStatus();
     return accepted;
 }
 void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences) {
     auto next = settings_;
+    const auto previous = settings_.PreferencesFor(path);
     next.SetPreferences(path, preferences);
+    // Persist before mutating the live player so save failures never alter playback state.
+    next.Save(dataDirectory_);
+    settings_ = std::move(next);
+    statusDirty_ = true;
+
     Player* target = nullptr;
     if (SameVideoPath(PlaybackPath(), path)) target = player_.get();
     else if (HasRetainedWallpaper() && SameVideoPath(settings_.active, path)) target = retained_.player.get();
-    const bool mutedWhileLoading = target == player_.get() && retained_.player && !pendingVideo_.empty();
-    const auto previous = settings_.PreferencesFor(path);
-    try {
-        if (target) { target->SetFit(preferences.fit); target->SetMuted(mutedWhileLoading || preferences.mute); }
-        next.Save(dataDirectory_);
-    } catch (...) {
-        if (target) { try { target->SetFit(previous.fit); target->SetMuted(mutedWhileLoading || previous.mute); } catch (...) {} }
-        throw;
+    if (!target) return;
+
+    const bool mutedWhileLoading = target == player_.get() && HasRetainedWallpaper() && !pendingVideo_.empty();
+    if (preferences.fit != previous.fit) {
+        target->SetFit(preferences.fit);
     }
-    settings_ = std::move(next);
+    if (preferences.mute != previous.mute || preferences.volume != previous.volume) {
+        if (target == player_.get() && !target->IsImage() && wallpaper_ &&
+            target->HasAudioPipeline() != preferences.AudioEnabled()) {
+            ReloadAudioMode();
+        } else {
+            target->SetVolume(preferences.volume);
+            target->SetMuted(mutedWhileLoading || !preferences.AudioEnabled());
+        }
+    }
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
     return RelocateWallpapers({{oldPath, newPath}}, false);

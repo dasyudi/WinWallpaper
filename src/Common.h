@@ -17,7 +17,9 @@ inline constexpr wchar_t AppName[] = L"WinWallpaper";
 inline constexpr wchar_t ControllerClass[] = L"Wallpaper.Controller";
 inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";
-inline constexpr wchar_t Version[] = L"0.1.0";
+// Keep the single-instance mutex name stable across releases so upgrades detect running older cores.
+inline constexpr wchar_t CoreMutexName[] = L"Local\\DynamicWallpaper.0.1";
+inline constexpr wchar_t Version[] = L"0.1.1-beta.1";
 inline constexpr UINT MsgMedia = WM_APP + 1;
 inline constexpr UINT MsgTray = WM_APP + 2;
 inline constexpr UINT MsgWallpaperLost = WM_APP + 3;
@@ -26,6 +28,7 @@ inline constexpr UINT MsgPause = WM_APP + 5;
 inline constexpr UINT MsgResume = WM_APP + 6;
 inline constexpr UINT MsgQuit = WM_APP + 7;
 inline constexpr UINT MsgSnapshot = WM_APP + 8;
+inline constexpr UINT MsgCoverageCheck = WM_APP + 9;
 inline constexpr ULONG_PTR CopyDataTag = 0x514A0002;
 
 inline std::wstring Hex(HRESULT hr) {
@@ -50,12 +53,18 @@ inline std::wstring WindowClass(HWND window) {
     GetClassNameW(window, name, 256);
     return name;
 }
-inline fs::path ExePath() {
-    std::wstring buffer(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (!length || length == buffer.size()) throw Failure(L"读取程序路径失败", E_FAIL);
-    buffer.resize(length);
-    return buffer;
+inline const fs::path& ExePath() {
+    static const fs::path cached = [] {
+        wchar_t stackBuffer[MAX_PATH]{};
+        DWORD length = GetModuleFileNameW(nullptr, stackBuffer, ARRAYSIZE(stackBuffer));
+        if (length > 0 && length < ARRAYSIZE(stackBuffer)) return fs::path(stackBuffer, stackBuffer + length);
+        std::wstring buffer(32768, L'\0');
+        length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (!length || length == buffer.size()) throw Failure(L"读取程序路径失败", E_FAIL);
+        buffer.resize(length);
+        return fs::path(std::move(buffer));
+    }();
+    return cached;
 }
 inline std::wstring FileExtension(const fs::path& path) {
     auto extension = path.extension().wstring();
