@@ -7,11 +7,13 @@ public partial class App : Application
 {
     private Window? window;
     private Mutex? instance;
+    internal static int ResourceFailureCount { get; private set; }
     public App()
     {
         InitializeComponent();
         DebugSettings.XamlResourceReferenceFailed += (_, args) =>
         {
+            ResourceFailureCount++;
             var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DynamicWallpaper");
             Directory.CreateDirectory(folder);
             File.AppendAllText(Path.Combine(folder, "ui-resource.log"), args.Message + Environment.NewLine);

@@ -40,6 +40,7 @@ public sealed class VideoItem : INotifyPropertyChanged
         RefreshDetails();
         Changed(nameof(AudioIndicatorVisibility));
         Changed(nameof(AudioIndicatorText));
+        Changed(nameof(AudioIndicatorTextVisibility));
     }
     internal void ApplyFileMetadata(bool exists, long sizeBytes, DateTime lastWriteUtc)
     {
@@ -84,6 +85,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public string BadgeText => pending ? (queued ? "等待应用" : "正在应用") : active ? "正在使用" : "";
     public Visibility AudioIndicatorVisibility => !IsImage && !Muted && Volume > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string AudioIndicatorText => Volume < 100 ? $"{Volume}%" : "";
+    public Visibility AudioIndicatorTextVisibility => !IsImage && !Muted && Volume is > 0 and < 100 ? Visibility.Visible : Visibility.Collapsed;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public VideoItem(string path)

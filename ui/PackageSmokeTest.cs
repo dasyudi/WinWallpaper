@@ -34,11 +34,30 @@ public sealed partial class MainWindow
             {
                 Root.RequestedTheme = theme;
                 Navigation.ApplyTemplate();
+                ImportButton.ApplyTemplate();
                 CoverageSelector.ApplyTemplate();
                 MuteOtherAudioToggle.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
+            Expect(App.ResourceFailureCount == 0, "all XAML theme resources including accent DropDownButton resolve without failures");
+            Expect(Root.Children.Contains(DropOverlay) && Grid.GetRow(DropOverlay) == 1,
+                "drop overlay covers the full window body including the navigation pane");
+            var (colsMin, widthMin) = CalculateWallpaperGridMetrics(548);
+            var (colsDefault, widthDefault) = CalculateWallpaperGridMetrics(948);
+            var (colsWide, widthWide) = CalculateWallpaperGridMetrics(1708);
+            Expect(colsMin == 2 && colsDefault == 4 && colsWide == 7 &&
+                colsMin * widthMin - 12 <= 548 && colsDefault * widthDefault - 12 <= 948 && colsWide * widthWide - 12 <= 1708 &&
+                colsDefault * widthDefault - 12 >= 940,
+                "responsive wallpaper grid fills viewport widths cleanly without overflow or trailing gap");
+            Expect(ShouldUseCompactCurrentCard(640, false) && ShouldUseCompactCurrentCard(680, true) &&
+                !ShouldUseCompactCurrentCard(680, false) && !ShouldUseCompactCurrentCard(710, true),
+                "current wallpaper card uses hysteresis when switching between compact and wide layouts");
+            Expect(ShouldDeferVolumeCommit(pointerDown: true, currentMuted: true, currentVolume: 100, targetVolume: 50) &&
+                ShouldDeferVolumeCommit(pointerDown: true, currentMuted: false, currentVolume: 50, targetVolume: 0) &&
+                !ShouldDeferVolumeCommit(pointerDown: true, currentMuted: false, currentVolume: 50, targetVolume: 30) &&
+                !ShouldDeferVolumeCommit(pointerDown: false, currentMuted: true, currentVolume: 100, targetVolume: 50),
+                "volume slider defers audio-pipeline boundary rebuilds until release while allowing live in-place gain drag");
             var destinations = Navigation.MenuItems.Cast<NavigationViewItem>().ToArray();
             Expect(destinations.Length == 2 && destinations.Select(destination => destination.Content as string).SequenceEqual(["壁纸", "设置"]) &&
                 Navigation.CompactModeThresholdWidth == 0 && Navigation.ExpandedModeThresholdWidth == 0 &&
@@ -102,9 +121,15 @@ public sealed partial class MainWindow
                 ((RadioMenuFlyoutItem)secondSpeed.Items[4]).IsChecked,
                 "each video context menu shows its own playback speed submenu and preset check");
             Expect(videos[1].AudioIndicatorVisibility == Visibility.Visible && videos[1].AudioIndicatorText == "50%" &&
+                videos[1].AudioIndicatorTextVisibility == Visibility.Visible &&
                 videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸") &&
                 videos[1].Details.Contains("1.5×"),
                 "cards surface non-default audio, fit and speed states");
+            var fullVolumeItem = new VideoItem(options.Video);
+            fullVolumeItem.SetPreferences(new WallpaperPreferences { Muted = false, Volume = 100 });
+            Expect(fullVolumeItem.AudioIndicatorVisibility == Visibility.Visible &&
+                fullVolumeItem.AudioIndicatorTextVisibility == Visibility.Collapsed,
+                "100% volume badge hides empty text so the speaker icon stays centered");
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
                 ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate &&
                 secondVolume.Tag as string == alternate &&
@@ -235,6 +260,8 @@ public sealed partial class MainWindow
             var sourceResets = 0;
             imageSources.CollectionChanged += (_, change) => { if (change.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) ++sourceResets; };
             ApplyState(state with { ManualPaused = !state.ManualPaused });
+            ApplyState(state with { StandaloneFiles = [png.Path], StandaloneFileStates = [true] });
+            ApplyState(state with { StandaloneFiles = [png.Path, options.Video], StandaloneFileStates = [true, false] });
             Expect(sourceResets == 0 && !MuteOtherAudioToggle.IsOn && LibraryTruncatedBanner.Visibility == Visibility.Visible &&
                 imageSources.Count == 2 && imageSources[0].IsFolder && imageSources[0].Path == @"C:\SharedFolder" &&
                 !imageSources[1].IsFolder && imageSources[1].Path == png.Path && imageSources[1].IsAvailable &&

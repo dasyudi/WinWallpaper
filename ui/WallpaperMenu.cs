@@ -80,7 +80,6 @@ public sealed partial class MainWindow
             var customVolume = new MenuFlyoutItem
             {
                 Text = "自定义音量…",
-                Icon = MenuIcon("\uE9E9"),
                 Tag = video.Path,
                 Template = itemTemplate
             };
@@ -122,7 +121,7 @@ public sealed partial class MainWindow
             menu.Items.Add(speed);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        var exists = File.Exists(video.Path);
+        var exists = !video.IsMissing && File.Exists(video.Path);
         if (!exists || video.IsMissing)
         {
             var relocate = new MenuFlyoutItem { Text = "重新定位…", Icon = MenuIcon("\uE8DA"), Tag = video.Path, Template = itemTemplate };
@@ -170,6 +169,7 @@ public sealed partial class MainWindow
 
     private async Task ShowVolumeDialogAsync(VideoItem video)
     {
+        if (closing || dialogOpen) return;
         var slider = new Slider { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = video.Volume };
         var valueText = new TextBlock
         {
@@ -196,7 +196,11 @@ public sealed partial class MainWindow
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closing)
+        ContentDialogResult result;
+        dialogOpen = true;
+        try { result = await dialog.ShowAsync(); }
+        finally { dialogOpen = false; }
+        if (result == ContentDialogResult.Primary && !closing)
         {
             var selected = Math.Clamp((int)Math.Round(slider.Value), 0, 100);
             await SendAsync("video-volume", video.Path, selected.ToString());
