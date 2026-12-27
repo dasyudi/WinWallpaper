@@ -1,9 +1,70 @@
+using System.Runtime.InteropServices;
+
 namespace Wallpaper.UI;
 
 internal sealed record RelocationPlan(string[] Arguments, int Ambiguous, int NotFound, int AlreadyImported, int Unavailable);
 
 internal static class WallpaperRelocation
 {
+    internal static bool IsNameSurrogateReparseTag(uint reparseTag) =>
+        reparseTag != 0 && (reparseTag & 0x20000000u) != 0;
+
+    internal static bool IsLinkReparsePoint(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (Exception) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) == 0) return false;
+        var trimmed = path.Length > 3 ? path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : path;
+        var handle = FindFirstFileW(trimmed, out var findData);
+        if (handle != InvalidHandleValue)
+        {
+            FindClose(handle);
+            return IsNameSurrogateReparseTag(findData.dwReserved0);
+        }
+        try
+        {
+            var info = (attributes & FileAttributes.Directory) != 0
+                ? (FileSystemInfo)new DirectoryInfo(path)
+                : new FileInfo(path);
+            return info.LinkTarget is not null;
+        }
+        catch (Exception) { return true; }
+    }
+
+    private static IEnumerable<string> EnumerateFilesSkippingLinks(string root, CancellationToken token)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var current = pending.Pop();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(current); }
+            catch (UnauthorizedAccessException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            catch (IOException) { continue; }
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return file;
+            }
+            IEnumerable<string> subdirectories;
+            try { subdirectories = Directory.EnumerateDirectories(current); }
+            catch (UnauthorizedAccessException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            catch (IOException) { continue; }
+            foreach (var subdirectory in subdirectories)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!IsLinkReparsePoint(subdirectory))
+                    pending.Push(subdirectory);
+            }
+        }
+    }
+
     internal static (int Missing, int Unavailable) CountMissing(string[] library, CancellationToken token)
     {
         int missing = 0, unavailable = 0;
@@ -51,9 +112,7 @@ internal static class WallpaperRelocation
         var duplicates = new HashSet<string>(comparer);
         if (matches.Count > 0)
         {
-            var options = new EnumerationOptions { RecurseSubdirectories = true,
-                AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-            foreach (var path in Directory.EnumerateFiles(root, "*", options))
+            foreach (var path in EnumerateFilesSkippingLinks(root, token))
             {
                 token.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(path);
@@ -78,4 +137,30 @@ internal static class WallpaperRelocation
         }
         return new(arguments.ToArray(), ambiguous, notFound, alreadyImported, unavailable);
     }
+
+    private static readonly nint InvalidHandleValue = new(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Win32FindData
+    {
+        public uint dwFileAttributes;
+        public long ftCreationTime;
+        public long ftLastAccessTime;
+        public long ftLastWriteTime;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint FindFirstFileW(string lpFileName, out Win32FindData lpFindFileData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(nint hFindFile);
 }

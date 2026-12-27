@@ -70,6 +70,7 @@ public sealed partial class MainWindow : Window
     private readonly List<VideoItem> cachedThumbnails = [];
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
+    private static readonly int[] SlideshowIntervalPresets = [0, 1, 5, 15, 30, 60, 180, 1440];
     private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800, MaxCachedThumbnails = 96;
     private const int MinWindowWidth = 760, MinWindowHeight = 560;
     public string VersionLabel => CoreClient.ExpectedVersion;
@@ -340,6 +341,7 @@ public sealed partial class MainWindow : Window
             PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
             PauseButton.IsEnabled = next.Running && !displayingImage;
             StopButton.IsEnabled = next.Running;
+            NextWallpaperButton.IsEnabled = CanSwitchNextWallpaper(next, displayedWallpaper);
             CurrentMenuButton.IsEnabled = hasWallpaper;
             CurrentVolumePanel.Visibility = hasWallpaper && !displayingImage ? Visibility.Visible : Visibility.Collapsed;
             CurrentMuteButton.IsEnabled = next.Running && hasWallpaper && !displayingImage;
@@ -365,6 +367,11 @@ public sealed partial class MainWindow : Window
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
+            BatteryPolicySelector.SelectedIndex = Math.Clamp(next.BatteryPolicy, 0, 2);
+            SlideshowIntervalSelector.SelectedIndex = ResolveSlideshowIntervalIndex(next.SlideshowInterval);
+            SlideshowModeSelector.SelectedIndex = Math.Clamp(next.SlideshowMode, 0, 1);
+            SlideshowScopeSelector.SelectedIndex = Math.Clamp(next.SlideshowScope, 0, 2);
+            SlideshowOptionsPanel.Visibility = next.SlideshowInterval > 0 ? Visibility.Visible : Visibility.Collapsed;
             MuteOtherAudioToggle.IsOn = next.MuteOnOtherAudio;
             StartupToggle.IsOn = next.Startup;
             var startupUpdateVisibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
@@ -1749,6 +1756,41 @@ public sealed partial class MainWindow : Window
     }
     private async void Pause_Click(object sender, RoutedEventArgs args) => await SendAsync(state.ManualPaused ? "resume" : "pause");
     private async void Stop_Click(object sender, RoutedEventArgs args) => await SendAsync("stop");
+    private async void NextWallpaper_Click(object sender, RoutedEventArgs args) => await SendAsync("next-wallpaper");
+
+    internal static int ResolveSlideshowIntervalIndex(int minutes)
+    {
+        if (minutes <= 0) return 0;
+        var exact = Array.IndexOf(SlideshowIntervalPresets, minutes);
+        if (exact >= 0) return exact;
+        var bestIndex = 1;
+        var bestDistance = Math.Abs(SlideshowIntervalPresets[1] - minutes);
+        for (var i = 2; i < SlideshowIntervalPresets.Length; ++i)
+        {
+            var distance = Math.Abs(SlideshowIntervalPresets[i] - minutes);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                bestIndex = i;
+            }
+        }
+        return bestIndex;
+    }
+
+    internal static bool CanSwitchNextWallpaper(CoreState next, string displayedWallpaper)
+    {
+        var eligibleCount = 0;
+        string? firstEligible = null;
+        foreach (var path in next.Videos)
+        {
+            if (next.SlideshowScope == 1 && !VideoItem.IsImagePath(path)) continue;
+            if (next.SlideshowScope == 2 && VideoItem.IsImagePath(path)) continue;
+            firstEligible ??= path;
+            if (++eligibleCount > 1) return true;
+        }
+        return eligibleCount == 1 && firstEligible is not null &&
+            !string.Equals(firstEligible, displayedWallpaper, StringComparison.OrdinalIgnoreCase);
+    }
     private string DisplayedWallpaperPath => state.PendingVideo.Length != 0 ? state.PendingVideo : state.Active;
     private void UpdateVolumeReadout(bool muted, int volume, bool mutedByOtherAudio = false)
     {
@@ -1866,6 +1908,16 @@ public sealed partial class MainWindow : Window
         finally { volumeCommitRunning = false; }
     }
     private async void Coverage_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && CoverageSelector.SelectedIndex >= 0) await SendAsync("coverage", CoverageSelector.SelectedIndex.ToString()); }
+    private async void BatteryPolicy_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && BatteryPolicySelector.SelectedIndex >= 0) await SendAsync("battery-policy", BatteryPolicySelector.SelectedIndex.ToString()); }
+    private async void Slideshow_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (updating || closing || SlideshowIntervalSelector.SelectedIndex < 0) return;
+        var interval = SlideshowIntervalPresets[Math.Clamp(SlideshowIntervalSelector.SelectedIndex, 0, SlideshowIntervalPresets.Length - 1)];
+        var mode = Math.Clamp(SlideshowModeSelector.SelectedIndex, 0, 1);
+        var scope = Math.Clamp(SlideshowScopeSelector.SelectedIndex, 0, 2);
+        SlideshowOptionsPanel.Visibility = interval > 0 ? Visibility.Visible : Visibility.Collapsed;
+        await SendAsync("slideshow", interval.ToString(), mode.ToString(), scope.ToString());
+    }
     private async void MuteOtherAudio_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute-other-audio", MuteOtherAudioToggle.IsOn ? "1" : "0"); }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }
     private async void StartupUpdate_Click(object sender, RoutedEventArgs args)

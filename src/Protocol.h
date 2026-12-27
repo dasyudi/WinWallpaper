@@ -3,7 +3,7 @@
 #include <string_view>
 
 namespace qj {
-inline constexpr UINT ProtocolVersion = 5;
+inline constexpr UINT ProtocolVersion = 6;
 inline constexpr size_t MaxVideos = 500;
 inline constexpr size_t MaxFolders = 50;
 inline constexpr size_t MaxExcluded = 2000;
@@ -12,7 +12,8 @@ inline constexpr DWORD MaxCommandBytes = 8 * 1024 * 1024;
 enum class CommandKind {
     Import, Apply, Remove, Relocate, RelocateBatch,
     AddFolders, RemoveFolder, RelocateFolder, RestoreExcluded, RestoreAllExcluded, Rescan, RescanAsync,
-    Pause, Resume, Stop, Mute, Volume, Fullscreen, Coverage, MuteOnOtherAudio, Startup, Fit,
+    Pause, Resume, Stop, Mute, Volume, Fullscreen, Coverage, BatteryPolicy, MuteOnOtherAudio,
+    Slideshow, NextWallpaper, Startup, Fit,
     VideoMute, VideoVolume, VideoAudio, VideoFit, VideoSpeed
 };
 struct ParsedCommand {

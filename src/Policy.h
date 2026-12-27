@@ -1,15 +1,19 @@
 #pragma once
 namespace qj {
-enum class PauseReason { None, Manual, Locked, DisplayOff, Suspended, Fullscreen, WindowCovered };
+enum class BatteryPolicy { Continue = 0, PauseOnEnergySaver = 1, PauseOnBatteryOrSaver = 2 };
+enum class PauseReason { None, Manual, Locked, DisplayOff, Suspended, EnergySaver, OnBattery, Fullscreen, WindowCovered };
 struct PolicyState {
     bool manual{}, locked{}, displayOff{}, suspended{}, fullscreen{}, pauseFullscreen{true};
-    bool windowCovered{};
+    bool windowCovered{}, onBattery{}, energySaver{};
+    BatteryPolicy batteryPolicy{BatteryPolicy::PauseOnBatteryOrSaver};
 };
 constexpr PauseReason EvaluatePolicy(const PolicyState& state) {
     if (state.manual) return PauseReason::Manual;
     if (state.locked) return PauseReason::Locked;
     if (state.displayOff) return PauseReason::DisplayOff;
     if (state.suspended) return PauseReason::Suspended;
+    if (state.batteryPolicy != BatteryPolicy::Continue && state.energySaver) return PauseReason::EnergySaver;
+    if (state.batteryPolicy == BatteryPolicy::PauseOnBatteryOrSaver && state.onBattery) return PauseReason::OnBattery;
     if (state.pauseFullscreen && state.fullscreen) return PauseReason::Fullscreen;
     if (state.pauseFullscreen && state.windowCovered) return PauseReason::WindowCovered;
     return PauseReason::None;

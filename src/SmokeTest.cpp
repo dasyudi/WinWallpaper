@@ -1243,6 +1243,149 @@ int RunSettingsTest(const fs::path& directory) {
             Expect(GetWindowCoverage(tray, GetCurrentProcessId()) == DesktopCoverage::None,
                 "live taskbar window never reports coverage");
 
+        // Cloud reparse tags (OneDrive / Cloud Files) must not be treated as symlink/junction loops.
+        Expect(IsNameSurrogateReparseTag(IO_REPARSE_TAG_SYMLINK) &&
+            IsNameSurrogateReparseTag(IO_REPARSE_TAG_MOUNT_POINT) &&
+            !IsNameSurrogateReparseTag(IO_REPARSE_TAG_CLOUD) &&
+            !IsNameSurrogateReparseTag(IO_REPARSE_TAG_CLOUD_1) &&
+            !IsNameSurrogateReparseTag(0) &&
+            !IsLinkReparsePoint(data),
+            "reparse-point filter skips symlink/junction surrogates while allowing cloud-synced folders");
+
+        // Battery and Energy Saver policy evaluation, persistence, and coverage-timer short-circuit.
+        PolicyState powerPolicy{};
+        powerPolicy.batteryPolicy = BatteryPolicy::Continue;
+        powerPolicy.onBattery = true;
+        powerPolicy.energySaver = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::None,
+            "battery policy Continue keeps video running on battery and energy saver");
+        powerPolicy.batteryPolicy = BatteryPolicy::PauseOnEnergySaver;
+        powerPolicy.energySaver = false;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::None,
+            "battery policy PauseOnEnergySaver keeps video running on battery when saver is off");
+        powerPolicy.energySaver = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::EnergySaver,
+            "battery policy PauseOnEnergySaver pauses video when energy saver is active");
+        powerPolicy.batteryPolicy = BatteryPolicy::PauseOnBatteryOrSaver;
+        powerPolicy.energySaver = false;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::OnBattery,
+            "battery policy PauseOnBatteryOrSaver pauses video when running on battery");
+        powerPolicy.manual = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::Manual,
+            "manual pause keeps priority over battery pause");
+
+        Expect(app.ReceiveCommand(L"battery-policy\n1") &&
+            app.settings_.batteryPolicy == BatteryPolicy::PauseOnEnergySaver &&
+            Settings::Load(data).batteryPolicy == BatteryPolicy::PauseOnEnergySaver,
+            "battery-policy command persists across settings reload");
+        Expect(app.ReceiveCommand(L"battery-policy\n2") &&
+            app.settings_.batteryPolicy == BatteryPolicy::PauseOnBatteryOrSaver &&
+            Rejected(L"battery-policy\n3") && Rejected(L"battery-policy\n-1"),
+            "battery-policy accepts valid modes and rejects out-of-range values");
+
+        app.settings_.active = first;
+        app.settings_.pauseFullscreen = true;
+        app.settings_.releaseOnCover = false;
+        app.policy_.manual = false;
+        app.policy_.onBattery = true;
+        app.policy_.energySaver = false;
+        Expect(!app.ShouldCheckDesktopCoverage(),
+            "coverage detection stops while video is paused on battery without resource release");
+        app.settings_.releaseOnCover = true;
+        app.autoUnloaded_ = false;
+        Expect(app.ShouldCheckDesktopCoverage(),
+            "coverage detection remains active on battery when resource release on cover is enabled");
+        app.policy_.onBattery = false;
+        app.policy_.energySaver = false;
+        app.settings_.releaseOnCover = false;
+
+        // Slideshow persistence, candidate selection (sequential, scope, random shuffle bag), and defer gating.
+        Expect(app.ReceiveCommand(L"slideshow\n30\n1\n2") &&
+            app.settings_.slideshowInterval == 30 &&
+            app.settings_.slideshowMode == SlideshowMode::Random &&
+            app.settings_.slideshowScope == SlideshowScope::VideosOnly &&
+            Settings::Load(data).slideshowInterval == 30 &&
+            Settings::Load(data).slideshowMode == SlideshowMode::Random &&
+            Settings::Load(data).slideshowScope == SlideshowScope::VideosOnly,
+            "slideshow interval, mode, and scope persist across settings reload");
+        Expect(Rejected(L"slideshow\n1441\n0\n0") && Rejected(L"slideshow\n15\n2\n0") &&
+            Rejected(L"slideshow\n15\n0\n3") && Rejected(L"slideshow\n15\n0"),
+            "invalid slideshow arguments are rejected");
+
+        const auto slideImg1 = data / L"slide-1.bmp";
+        const auto slideImg2 = data / L"slide-2.bmp";
+        const auto slideVid1 = data / L"slide-a.mp4";
+        const auto slideVid2 = data / L"slide-b.mp4";
+        { std::ofstream f(slideImg1, std::ios::binary); f.write(reinterpret_cast<const char*>(bmp), static_cast<std::streamsize>(sizeof(bmp))); }
+        { std::ofstream f(slideImg2, std::ios::binary); f.write(reinterpret_cast<const char*>(bmp), static_cast<std::streamsize>(sizeof(bmp))); }
+        { std::ofstream f(slideVid1, std::ios::binary); }
+        { std::ofstream f(slideVid2, std::ios::binary); }
+        app.settings_.folders.clear();
+        app.settings_.excluded.clear();
+        app.settings_.videos = {slideImg1, slideImg2, slideVid1, slideVid2};
+        app.settings_.active = slideImg1;
+        app.pendingVideo_.clear();
+        app.RebuildLibrary();
+
+        app.settings_.slideshowInterval = 15;
+        app.settings_.slideshowMode = SlideshowMode::Sequential;
+        app.settings_.slideshowScope = SlideshowScope::All;
+        Expect(app.EligibleSlideshowWallpapers().size() == 4,
+            "slideshow test library isolates exactly four valid wallpapers");
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideImg2),
+            "sequential slideshow picks the next wallpaper in library order");
+        app.settings_.active = slideVid2;
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideImg1),
+            "sequential slideshow wraps around from the last wallpaper to the first");
+        app.settings_.slideshowScope = SlideshowScope::ImagesOnly;
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideImg1),
+            "images-only slideshow scope switches from an active video to an image");
+        app.settings_.active = slideImg1;
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideImg2),
+            "images-only slideshow scope cycles strictly within image wallpapers");
+        app.settings_.slideshowScope = SlideshowScope::VideosOnly;
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideVid1),
+            "videos-only slideshow scope picks only video wallpapers");
+
+        app.settings_.slideshowScope = SlideshowScope::All;
+        app.settings_.slideshowMode = SlideshowMode::Random;
+        app.slideshowPlayed_.clear();
+        app.settings_.active = slideImg1;
+        std::vector<fs::path> visited{slideImg1};
+        bool repeatedBackToBack = false;
+        for (int step = 0; step < 3; ++step) {
+            const auto nextSlide = app.PickNextSlideshowWallpaper(true);
+            if (nextSlide.empty() || SameVideoPath(nextSlide, app.settings_.active)) repeatedBackToBack = true;
+            if (std::none_of(visited.begin(), visited.end(), [&](const fs::path& p) { return SameVideoPath(p, nextSlide); }))
+                visited.push_back(nextSlide);
+            app.settings_.active = nextSlide;
+        }
+        const auto afterCycle = app.PickNextSlideshowWallpaper(true);
+        Expect(!repeatedBackToBack && visited.size() == 4 &&
+            !afterCycle.empty() && !SameVideoPath(afterCycle, app.settings_.active),
+            "random slideshow shuffle bag visits every eligible wallpaper before repeating and avoids immediate repeats");
+
+        app.currentReason_ = PauseReason::None;
+        app.policy_.manual = false;
+        app.policy_.locked = false;
+        app.policy_.displayOff = false;
+        app.policy_.suspended = false;
+        app.policy_.fullscreen = false;
+        app.policy_.windowCovered = false;
+        app.settings_.active = slideVid1;
+        Expect(app.CanAutoAdvanceSlideshow(), "slideshow auto-advance is enabled while active wallpaper runs freely");
+        app.policy_.fullscreen = true;
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow auto-advance defers while desktop is covered by fullscreen");
+        app.policy_.fullscreen = false;
+        app.currentReason_ = PauseReason::OnBattery;
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow auto-advance defers while video is paused on battery");
+        app.settings_.active = slideImg1;
+        app.currentReason_ = PauseReason::None;
+        Expect(app.CanAutoAdvanceSlideshow(), "static image slideshow still advances while on battery");
+        app.settings_.active.clear();
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow does not hijack desktop when no wallpaper is active");
+        app.ReceiveCommand(L"slideshow\n0\n0\n0");
+
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;

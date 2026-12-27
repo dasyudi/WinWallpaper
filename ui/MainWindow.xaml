@@ -307,6 +307,9 @@
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="StopButton" Content="取消应用" Click="Stop_Click" IsEnabled="False" />
+                                        <Button x:Name="NextWallpaperButton" Click="NextWallpaper_Click" IsEnabled="False" ToolTipService.ToolTip="切换下一张壁纸" AutomationProperties.Name="切换下一张壁纸">
+                                            <FontIcon Glyph="&#xE893;" Style="{StaticResource ButtonIcon}" />
+                                        </Button>
                                         <Button x:Name="CurrentMenuButton" Click="CurrentMenu_Click" IsEnabled="False" ToolTipService.ToolTip="当前壁纸设置" AutomationProperties.Name="当前壁纸设置">
                                             <FontIcon Glyph="&#xE712;" FontSize="14" />
                                         </Button>
@@ -404,6 +407,54 @@
                                         <ComboBoxItem Content="停止并释放资源" />
                                     </ComboBox>
                                 </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <Grid Style="{StaticResource SettingsRow}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="使用电池或省电模式时" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="BatteryPolicySelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="BatteryPolicy_SelectionChanged" AutomationProperties.Name="使用电池或省电模式时的操作">
+                                        <ComboBoxItem Content="继续播放" />
+                                        <ComboBoxItem Content="仅省电模式时暂停" />
+                                        <ComboBoxItem Content="电池或省电模式时暂停" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <StackPanel Spacing="12">
+                                    <Grid Style="{StaticResource SettingsRow}">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="定时轮播" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="SlideshowIntervalSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Slideshow_SelectionChanged" AutomationProperties.Name="定时轮播间隔">
+                                            <ComboBoxItem Content="关闭" />
+                                            <ComboBoxItem Content="每 1 分钟" />
+                                            <ComboBoxItem Content="每 5 分钟" />
+                                            <ComboBoxItem Content="每 15 分钟" />
+                                            <ComboBoxItem Content="每 30 分钟" />
+                                            <ComboBoxItem Content="每 1 小时" />
+                                            <ComboBoxItem Content="每 3 小时" />
+                                            <ComboBoxItem Content="每天" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <StackPanel x:Name="SlideshowOptionsPanel" Spacing="12" Visibility="Collapsed">
+                                        <Grid Style="{StaticResource SettingsRow}">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="切换方式" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="SlideshowModeSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Slideshow_SelectionChanged" AutomationProperties.Name="轮播切换方式">
+                                                <ComboBoxItem Content="顺序切换" />
+                                                <ComboBoxItem Content="随机切换" />
+                                            </ComboBox>
+                                        </Grid>
+                                        <Grid Style="{StaticResource SettingsRow}">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="轮播范围" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="SlideshowScopeSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Slideshow_SelectionChanged" AutomationProperties.Name="轮播壁纸范围">
+                                                <ComboBoxItem Content="全部壁纸" />
+                                                <ComboBoxItem Content="仅图片" />
+                                                <ComboBoxItem Content="仅视频" />
+                                            </ComboBox>
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
                             </Border>
                             <Border Style="{StaticResource SettingsCard}">
                                 <Grid Style="{StaticResource SettingsRow}">

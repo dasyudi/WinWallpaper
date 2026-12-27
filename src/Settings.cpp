@@ -113,7 +113,7 @@ UINT ReadIniUint(const std::unordered_map<std::wstring, std::wstring>& entries, 
     return value;
 }
 bool ParseIniBoundedInt(const std::wstring& text, int minValue, int maxValue, int& out) {
-    if (text.empty() || text.size() > 3) return false;
+    if (text.empty() || text.size() > 4) return false;
     if (text.size() > 1 && text[0] == L'0') return false;
     int value = 0;
     for (wchar_t ch : text) {
@@ -283,6 +283,29 @@ bool IsInRecycleBin(const fs::path& path) {
     }
     return false;
 }
+bool IsNameSurrogateReparseTag(DWORD reparseTag) {
+    return reparseTag != 0 && IsReparseTagNameSurrogate(reparseTag) != 0;
+}
+bool IsLinkReparsePoint(const fs::path& path) {
+    if (path.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        return false;
+    const HANDLE handle = CreateFileW(
+        path.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return true;
+    FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+    const BOOL ok = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo));
+    CloseHandle(handle);
+    if (!ok) return true;
+    return IsNameSurrogateReparseTag(tagInfo.ReparseTag);
+}
 FileIdentity ReadFileIdentity(const fs::path& path, bool directory) {
     if (path.empty()) return {};
     const HANDLE handle = CreateFileW(
@@ -355,7 +378,7 @@ fs::path ResolveFileByIdentity(const FileIdentity& identity, bool expectDirector
             const auto normalized = NormalizeFolderPath(candidate);
             const DWORD attrs = GetFileAttributesW(normalized.c_str());
             if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                IsLinkReparsePoint(normalized))
                 return {};
             return normalized;
         }
@@ -381,7 +404,18 @@ Settings Settings::Load(const fs::path& directory) {
     if (ParseIniVolume(ReadIni(entries, L"general", L"volume"), generalVolume)) value.volume = generalVolume;
     value.pauseFullscreen = ReadIni(entries, L"general", L"pausefullscreen") != L"0";
     value.releaseOnCover = ReadIni(entries, L"general", L"releaseoncover") == L"1";
+    const auto battery = ReadIni(entries, L"general", L"batterypolicy");
+    if (battery == L"0") value.batteryPolicy = BatteryPolicy::Continue;
+    else if (battery == L"1") value.batteryPolicy = BatteryPolicy::PauseOnEnergySaver;
+    else if (battery == L"2") value.batteryPolicy = BatteryPolicy::PauseOnBatteryOrSaver;
     value.muteOnOtherAudio = ReadIni(entries, L"general", L"muteonotheraudio") != L"0";
+    int slideshowInterval = 0;
+    if (ParseIniBoundedInt(ReadIni(entries, L"general", L"slideshowinterval"), 0, MaxSlideshowInterval, slideshowInterval))
+        value.slideshowInterval = slideshowInterval;
+    if (ReadIni(entries, L"general", L"slideshowmode") == L"1") value.slideshowMode = SlideshowMode::Random;
+    const auto scope = ReadIni(entries, L"general", L"slideshowscope");
+    if (scope == L"1") value.slideshowScope = SlideshowScope::ImagesOnly;
+    else if (scope == L"2") value.slideshowScope = SlideshowScope::VideosOnly;
     value.manualPaused = ReadIni(entries, L"general", L"manualpaused") == L"1";
     const auto fit = ReadIni(entries, L"general", L"fit");
     if (fit == L"1") value.fit = FitMode::Fit;
@@ -495,7 +529,11 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\nVolume=" << volume
         << L"\r\nPauseFullscreen=" << (pauseFullscreen ? 1 : 0)
         << L"\r\nReleaseOnCover=" << (releaseOnCover ? 1 : 0)
+        << L"\r\nBatteryPolicy=" << static_cast<int>(batteryPolicy)
         << L"\r\nMuteOnOtherAudio=" << (muteOnOtherAudio ? 1 : 0)
+        << L"\r\nSlideshowInterval=" << std::clamp(slideshowInterval, 0, MaxSlideshowInterval)
+        << L"\r\nSlideshowMode=" << static_cast<int>(slideshowMode)
+        << L"\r\nSlideshowScope=" << static_cast<int>(slideshowScope)
         << L"\r\nManualPaused=" << (manualPaused ? 1 : 0)
         << L"\r\nFit=" << static_cast<int>(fit) << L"\r\nActive=" << quotePath(active)
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";

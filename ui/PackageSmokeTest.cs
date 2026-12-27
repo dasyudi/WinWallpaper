@@ -36,6 +36,10 @@ public sealed partial class MainWindow
                 Navigation.ApplyTemplate();
                 ImportButton.ApplyTemplate();
                 CoverageSelector.ApplyTemplate();
+                BatteryPolicySelector.ApplyTemplate();
+                SlideshowIntervalSelector.ApplyTemplate();
+                SlideshowModeSelector.ApplyTemplate();
+                SlideshowScopeSelector.ApplyTemplate();
                 MuteOtherAudioToggle.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
@@ -239,10 +243,24 @@ public sealed partial class MainWindow
             await LoadItemThumbnailAsync(activeImage);
             Expect(CurrentTitle.Text == activeImage.Name && ReferenceEquals(CurrentThumbnail.Source, activeImage.Thumbnail),
                 "the preview goes back to the confirmed wallpaper when switching fails");
-            ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true, Volume = 75, Muted = false });
+            ApplyState(new CoreState { Videos = [options.Video, png.Path], Active = options.Video, Running = true, Volume = 75, Muted = false,
+                BatteryPolicy = 1, SlideshowInterval = 30, SlideshowMode = 1, SlideshowScope = 2 });
             Expect(PauseButton.Visibility == Visibility.Visible && PauseButton.IsEnabled &&
                 CurrentVolumePanel.Visibility == Visibility.Visible && CurrentVolumeSlider.IsEnabled &&
                 CurrentVolumeLabel.Text == "75%", "switching back to video restores pause and volume controls");
+            Expect(BatteryPolicySelector.SelectedIndex == 1 &&
+                SlideshowIntervalSelector.SelectedIndex == 4 &&
+                SlideshowModeSelector.SelectedIndex == 1 &&
+                SlideshowScopeSelector.SelectedIndex == 2 &&
+                SlideshowOptionsPanel.Visibility == Visibility.Visible &&
+                !NextWallpaperButton.IsEnabled &&
+                ResolveSlideshowIntervalIndex(0) == 0 && ResolveSlideshowIntervalIndex(10) == 2 && ResolveSlideshowIntervalIndex(1440) == 7,
+                "battery policy, slideshow controls, and next-wallpaper scope gating reflect core state");
+            ApplyState(state with { SlideshowInterval = 0, SlideshowScope = 0 });
+            Expect(SlideshowIntervalSelector.SelectedIndex == 0 &&
+                SlideshowOptionsPanel.Visibility == Visibility.Collapsed &&
+                NextWallpaperButton.IsEnabled,
+                "disabling slideshow collapses mode/scope options while keeping manual next-wallpaper enabled for multiple items");
             ApplyState(new CoreState
             {
                 Version = CoreClient.ExpectedVersion,

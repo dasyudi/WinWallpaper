@@ -25,6 +25,8 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         size_t rangeArgument{};
         int minRange2{-1}, maxRange2{-1};
         size_t rangeArgument2{};
+        int minRange3{-1}, maxRange3{-1};
+        size_t rangeArgument3{};
     };
     constexpr Definition definitions[] = {
         {L"import", CommandKind::Import, 1, MaxVideos},
@@ -42,7 +44,10 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"stop", CommandKind::Stop, 0, 0}, {L"mute", CommandKind::Mute, 1, 1, 0, 1},
         {L"volume", CommandKind::Volume, 1, 1, 0, 100},
         {L"fullscreen", CommandKind::Fullscreen, 1, 1, 0, 1}, {L"coverage", CommandKind::Coverage, 1, 1, 0, 2},
+        {L"battery-policy", CommandKind::BatteryPolicy, 1, 1, 0, 2},
         {L"mute-other-audio", CommandKind::MuteOnOtherAudio, 1, 1, 0, 1},
+        {L"slideshow", CommandKind::Slideshow, 3, 3, 0, 1440, 0, 0, 1, 1, 0, 2, 2},
+        {L"next-wallpaper", CommandKind::NextWallpaper, 0, 0},
         {L"startup", CommandKind::Startup, 1, 1, 0, 1}, {L"fit", CommandKind::Fit, 1, 1, 0, 2},
         {L"video-mute", CommandKind::VideoMute, 2, 2, 0, 1, 1},
         {L"video-volume", CommandKind::VideoVolume, 2, 2, 0, 100, 1},
@@ -67,7 +72,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         throw Failure(L"管理界面参数不完整", E_INVALIDARG);
     const auto validateRange = [&](size_t index, int minValue, int maxValue) {
         const auto& valueText = result.arguments[index];
-        if (valueText.empty() || valueText.size() > 3 || (valueText.size() > 1 && valueText[0] == L'0'))
+        if (valueText.empty() || valueText.size() > 4 || (valueText.size() > 1 && valueText[0] == L'0'))
             throw Failure(L"设置参数无效", E_INVALIDARG);
         int parsed = 0;
         for (wchar_t ch : valueText) {
@@ -78,6 +83,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
     };
     if (found->maxRange >= 0) validateRange(found->rangeArgument, found->minRange, found->maxRange);
     if (found->maxRange2 >= 0) validateRange(found->rangeArgument2, found->minRange2, found->maxRange2);
+    if (found->maxRange3 >= 0) validateRange(found->rangeArgument3, found->minRange3, found->maxRange3);
     return result;
 }
 }

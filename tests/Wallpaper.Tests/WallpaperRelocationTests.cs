@@ -93,4 +93,20 @@ public sealed class WallpaperRelocationTests
             workspace.Delete(recursive: true);
         }
     }
+
+    [TestMethod]
+    public void ReparseTagFilterDistinguishesLinksFromCloudFolders()
+    {
+        Assert.IsTrue(WallpaperRelocation.IsNameSurrogateReparseTag(0xA0000003u)); // IO_REPARSE_TAG_SYMLINK
+        Assert.IsTrue(WallpaperRelocation.IsNameSurrogateReparseTag(0xA000000Cu)); // IO_REPARSE_TAG_MOUNT_POINT
+        Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0x9000001Au)); // IO_REPARSE_TAG_CLOUD
+        Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0x9000101Au)); // IO_REPARSE_TAG_CLOUD_1
+        Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0u));
+        var workspace = Directory.CreateTempSubdirectory();
+        try
+        {
+            Assert.IsFalse(WallpaperRelocation.IsLinkReparsePoint(workspace.FullName));
+        }
+        finally { workspace.Delete(recursive: true); }
+    }
 }

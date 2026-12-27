@@ -61,6 +61,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
             else if (arg == L"--quit") action = MsgQuit;
             else if (arg == L"--pause") action = MsgPause;
             else if (arg == L"--resume") action = MsgResume;
+            else if (arg == L"--next") action = MsgNext;
             else if (arg == L"--smoke-test" && i + 1 < arguments.size()) {
                 options.smoke = true; options.video = fs::absolute(arguments[++i]);
             } else if (arg == L"--output" && i + 1 < arguments.size()) options.reportDirectory = fs::absolute(arguments[++i]);
