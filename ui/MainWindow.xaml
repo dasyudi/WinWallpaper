@@ -287,7 +287,7 @@
                                 <StackPanel x:Name="CurrentInfoPanel" Grid.Column="1" Grid.ColumnSpan="1" Spacing="4" VerticalAlignment="Center">
                                     <TextBlock Text="当前桌面" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock x:Name="CurrentTitle" Text="还没有设置壁纸" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                                    <TextBlock x:Name="PlaybackStatus" Text="导入图片、视频或文件夹，设为桌面壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                    <TextBlock x:Name="PlaybackStatus" Text="导入视频或文件夹，设为桌面壁纸" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" />
                                 </StackPanel>
                                 <Grid x:Name="CurrentControlsPanel" Grid.Row="0" Grid.Column="2" Grid.ColumnSpan="1"
                                     VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -307,6 +307,9 @@
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="StopButton" Content="取消应用" Click="Stop_Click" IsEnabled="False" />
+                                        <Button x:Name="NextWallpaperButton" Click="NextWallpaper_Click" IsEnabled="False" ToolTipService.ToolTip="切换下一张壁纸" AutomationProperties.Name="切换下一张壁纸">
+                                            <FontIcon Glyph="&#xE893;" Style="{StaticResource ButtonIcon}" />
+                                        </Button>
                                         <Button x:Name="CurrentMenuButton" Click="CurrentMenu_Click" IsEnabled="False" ToolTipService.ToolTip="当前壁纸设置" AutomationProperties.Name="当前壁纸设置">
                                             <FontIcon Glyph="&#xE712;" FontSize="14" />
                                         </Button>
@@ -336,8 +339,6 @@
                                 <TextBlock Text="筛选" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 <ComboBox x:Name="FilterSelector" Width="120" SelectedIndex="0" SelectionChanged="FilterSort_SelectionChanged" AutomationProperties.Name="筛选壁纸">
                                     <ComboBoxItem Content="全部壁纸" />
-                                    <ComboBoxItem Content="仅图片" />
-                                    <ComboBoxItem Content="仅视频" />
                                     <ComboBoxItem Content="有声视频" />
                                     <ComboBoxItem Content="缺失文件" />
                                 </ComboBox>
@@ -355,27 +356,8 @@
                                 Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource SystemFillColorCautionBrush}"
                                 TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                         </Grid>
-                        <Grid x:Name="LibrarySectionsGrid" Grid.Row="2" RowSpacing="12" SizeChanged="LibrarySectionsGrid_SizeChanged">
-                            <Grid.RowDefinitions>
-                                <RowDefinition x:Name="ImagesRow" Height="Auto" />
-                                <RowDefinition x:Name="VideosRow" Height="*" />
-                            </Grid.RowDefinitions>
-                            <Grid x:Name="ImagesSection" RowSpacing="8">
-                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                                <Grid>
-                                    <TextBlock Text="图片壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="ImageCount" Text="0 张图片" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </Grid>
-                                <TextBlock x:Name="ImagesEmptyState" Grid.Row="1" Text="尚未导入图片" Margin="0,2,0,2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <GridView x:Name="ImagesGrid" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
-                                    SelectionChanged="Wallpaper_SelectionChanged" KeyDown="WallpaperGrid_KeyDown" ItemTemplate="{StaticResource WallpaperCard}"
-                                    ItemContainerStyle="{StaticResource WallpaperCardStyle}"
-                                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                    Loaded="WallpaperGrid_Loaded" SizeChanged="WallpaperGrid_SizeChanged" ContainerContentChanging="WallpaperGrid_ContainerContentChanging">
-                                    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="239" Margin="0,0,-12,0" /></ItemsPanelTemplate></GridView.ItemsPanel>
-                                </GridView>
-                            </Grid>
-                            <Grid x:Name="VideosSection" Grid.Row="1" RowSpacing="8">
+                        <Grid x:Name="LibrarySectionsGrid" Grid.Row="2" SizeChanged="LibrarySectionsGrid_SizeChanged">
+                            <Grid x:Name="VideosSection" RowSpacing="8">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                                 <Grid>
                                     <TextBlock Text="视频壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
@@ -408,6 +390,45 @@
                             <Border Style="{StaticResource SettingsCard}">
                                 <Grid Style="{StaticResource SettingsRow}">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="使用电池或省电模式时" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="BatteryPolicySelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="BatteryPolicy_SelectionChanged" AutomationProperties.Name="使用电池或省电模式时的操作">
+                                        <ComboBoxItem Content="继续播放" />
+                                        <ComboBoxItem Content="仅省电模式时暂停" />
+                                        <ComboBoxItem Content="电池或省电模式时暂停" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <StackPanel Spacing="12">
+                                    <Grid Style="{StaticResource SettingsRow}">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="定时轮播" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="SlideshowIntervalSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Slideshow_SelectionChanged" AutomationProperties.Name="定时轮播间隔">
+                                            <ComboBoxItem Content="关闭" />
+                                            <ComboBoxItem Content="每 1 分钟" />
+                                            <ComboBoxItem Content="每 5 分钟" />
+                                            <ComboBoxItem Content="每 15 分钟" />
+                                            <ComboBoxItem Content="每 30 分钟" />
+                                            <ComboBoxItem Content="每 1 小时" />
+                                            <ComboBoxItem Content="每 3 小时" />
+                                            <ComboBoxItem Content="每天" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <StackPanel x:Name="SlideshowOptionsPanel" Spacing="12" Visibility="Collapsed">
+                                        <Grid Style="{StaticResource SettingsRow}">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="切换方式" Style="{ThemeResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="SlideshowModeSelector" Grid.Column="1" Style="{StaticResource SettingsSelector}" SelectionChanged="Slideshow_SelectionChanged" AutomationProperties.Name="轮播切换方式">
+                                                <ComboBoxItem Content="顺序切换" />
+                                                <ComboBoxItem Content="随机切换" />
+                                            </ComboBox>
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <Grid Style="{StaticResource SettingsRow}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <TextBlock Text="其他应用播放音频时自动静音" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                     <ToggleSwitch x:Name="MuteOtherAudioToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="MuteOtherAudio_Toggled" AutomationProperties.Name="其他应用播放音频时自动静音" />
                                 </Grid>
@@ -432,16 +453,6 @@
                                     <Button x:Name="AddSourceFolderButton" Content="添加文件夹" Click="AddFolders_Click" />
                                 </StackPanel>
                             </Grid>
-                            <Border Style="{StaticResource SettingsCard}">
-                                <StackPanel>
-                                    <Grid>
-                                        <TextBlock Text="静态图片来源" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ImageSourceCount" Text="0 项" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    </Grid>
-                                    <TextBlock x:Name="ImageSourcesEmptyState" Text="尚未添加静态图片来源" Margin="0,8,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <ItemsControl x:Name="ImageSourcesList" ItemTemplate="{StaticResource SourceItemTemplate}" />
-                                </StackPanel>
-                            </Border>
                             <Border Style="{StaticResource SettingsCard}">
                                 <StackPanel>
                                     <Grid>
@@ -486,7 +497,7 @@
             BorderThickness="2" CornerRadius="12" Opacity="0.92">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
                 <FontIcon Glyph="&#xE896;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="松开以导入图片、视频或文件夹" Style="{ThemeResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                <TextBlock Text="松开以导入视频或文件夹" Style="{ThemeResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
             </StackPanel>
         </Border>
     </Grid>

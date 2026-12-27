@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 
 namespace qj {
 struct Options {
@@ -49,7 +50,7 @@ private:
     struct FolderSourceStatus {
         fs::path path;
         bool available{};
-        size_t imageCount{}, videoCount{};
+        size_t videoCount{};
     };
     struct LibraryScanResult {
         Settings settings;
@@ -117,6 +118,13 @@ private:
     bool NeedsPolicyTimer() const;
     void UpdatePolicyTimer();
     void UpdateWinEventHooks(bool enabled);
+    void SyncPowerStatus();
+    std::vector<fs::path> EligibleSlideshowWallpapers() const;
+    fs::path PickNextSlideshowWallpaper(bool recordHistory = true);
+    bool AdvanceSlideshow(bool manualTrigger);
+    bool CanAutoAdvanceSlideshow() const;
+    void ResetSlideshowSchedule();
+    void UpdateSlideshowTimer();
     bool StartupCacheFresh() const;
     StartupState CurrentStartupState();
     const fs::path& PlaybackPath() const { return pendingVideo_.empty() ? settings_.active : pendingVideo_; }
@@ -135,13 +143,14 @@ private:
     RetainedWallpaper retained_;
     HWND controller_{}, wallpaper_{}, lastCoveringWindow_{};
     HICON icon_{};
-    HPOWERNOTIFY sessionPowerNotify_{};
+    HPOWERNOTIFY sessionPowerNotify_{}, powerSourceNotify_{}, powerSavingNotify_{};
     HWINEVENTHOOK winEventHooks_[3]{};
     UINT generation_{}, lastGeneration_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
     bool stopping_{}, exiting_{}, autoUnloaded_{}, policyTimerActive_{}, winEventHooksActive_{};
     bool audioReloading_{}, statusDirty_{true};
     bool otherAudioMuted_{}, testOtherAudioActive_{}, asyncRescanRunning_{};
+    bool slideshowTimerActive_{}, slideshowDeferred_{};
     double autoUnloadResumeTime_{};
     fs::path autoUnloadResumePath_;
     uint64_t libraryMutationSeq_{};
@@ -149,6 +158,9 @@ private:
     std::shared_ptr<AsyncRescanSlot> asyncRescanSlot_ = std::make_shared<AsyncRescanSlot>();
     DesktopRecovery desktopRecovery_{DesktopRecovery::None};
     ULONGLONG recoveryAt_{}, playbackReadyBy_{}, startupCheckedAt_{}, lastAudioSessionCheckAt_{};
+    ULONGLONG nextSlideshowAt_{}, armedSlideshowAt_{};
+    std::vector<fs::path> slideshowPlayed_;
+    std::mt19937_64 slideshowRng_;
     ComPtr<IUnknown> audioEnumerator_;
     UINT recoveryAttempts_{};
     StartupState cachedStartup_{StartupState::Disabled};
@@ -160,5 +172,5 @@ private:
     std::string lastSnapshotBody_;
     std::unique_ptr<SmokeTest> smoke_;
 };
-inline constexpr UINT IdPause = 102, IdStop = 103, IdMute = 104, IdReveal = 105, IdLibrary = 109, IdExit = 110;
+inline constexpr UINT IdPause = 102, IdStop = 103, IdMute = 104, IdReveal = 105, IdNext = 106, IdLibrary = 109, IdExit = 110;
 }

@@ -765,52 +765,41 @@ int RunSettingsTest(const fs::path& directory) {
             "removal cleans preferences and preserves remaining settings after index changes");
         const auto newRoot = data / L"moved";
         fs::create_directories(newRoot);
-        const auto missingImage = data / L"移动图片.png", missingVideo = data / L"移动视频.mp4";
-        const auto movedImage = newRoot / missingImage.filename(), movedVideo = newRoot / missingVideo.filename();
-        app.settings_.videos.insert(app.settings_.videos.end(), {missingImage, missingVideo});
-        app.SetWallpaperPreferences(missingImage, {true, 100, FitMode::Fit});
-        app.SetWallpaperPreferences(missingVideo, {false, 65, FitMode::Stretch});
-        { std::ofstream file(movedImage, std::ios::binary); }
-        const auto repair = L"relocate-batch\n" + missingImage.wstring() + L"\n" + movedImage.wstring() +
-            L"\n" + missingVideo.wstring() + L"\n" + movedVideo.wstring();
+        const auto missingVideoA = data / L"移动视频1.mkv", missingVideoB = data / L"移动视频2.mp4";
+        const auto movedVideoA = newRoot / missingVideoA.filename(), movedVideoB = newRoot / missingVideoB.filename();
+        app.settings_.videos.insert(app.settings_.videos.end(), {missingVideoA, missingVideoB});
+        app.SetWallpaperPreferences(missingVideoA, {true, 100, FitMode::Fit});
+        app.SetWallpaperPreferences(missingVideoB, {false, 65, FitMode::Stretch});
+        { std::ofstream file(movedVideoA, std::ios::binary); }
+        const auto repair = L"relocate-batch\n" + missingVideoA.wstring() + L"\n" + movedVideoA.wstring() +
+            L"\n" + missingVideoB.wstring() + L"\n" + movedVideoB.wstring();
         const auto previousLibrary = app.settings_.videos;
-        Expect(Rejected(repair) && Rejected(repair + L"\n" + missingImage.wstring()) &&
+        Expect(Rejected(repair) && Rejected(repair + L"\n" + missingVideoA.wstring()) &&
             app.settings_.videos == previousLibrary && Settings::Load(data).videos == previousLibrary,
             "batch relocation validates all pairs before changing either the live or persisted library");
-        { std::ofstream file(movedVideo, std::ios::binary); }
-        Expect(app.ReceiveCommand(repair), "the relocation command accepts valid image and video pairs");
+        { std::ofstream file(movedVideoB, std::ios::binary); }
+        Expect(app.ReceiveCommand(repair), "the relocation command accepts valid video pairs");
         loaded = Settings::Load(data);
-        Expect(loaded.videos == std::vector<fs::path>{first, movedImage, movedVideo} &&
-            loaded.PreferencesFor(movedImage).fit == FitMode::Fit && loaded.PreferencesFor(movedImage).mute &&
-            loaded.PreferencesFor(movedVideo).fit == FitMode::Stretch && !loaded.PreferencesFor(movedVideo).mute &&
+        Expect(loaded.videos == std::vector<fs::path>{first, movedVideoA, movedVideoB} &&
+            loaded.PreferencesFor(movedVideoA).fit == FitMode::Fit && loaded.PreferencesFor(movedVideoA).mute &&
+            loaded.PreferencesFor(movedVideoB).fit == FitMode::Stretch && !loaded.PreferencesFor(movedVideoB).mute &&
             SameVideoPath(loaded.active, first), "batch relocation preserves preferences, library order and unrelated selection");
-        app.ReceiveCommand(L"remove\n" + movedImage.wstring());
-        app.ReceiveCommand(L"remove\n" + movedVideo.wstring());
-        const auto image = data / L"一张图片.BMP";
-        const unsigned char bmp[] = {
-            0x42, 0x4d, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
-            40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
-            0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 255, 0, 0, 255, 0, 0
-        };
-        {
-            std::ofstream file(image, std::ios::binary);
-            file.write(reinterpret_cast<const char*>(bmp), static_cast<std::streamsize>(sizeof(bmp)));
-            if (!file) throw Failure(L"无法写入测试图片", E_FAIL);
-        }
-        app.Import({image});
-        app.ReceiveCommand(L"video-fit\n" + image.wstring() + L"\n1");
-        app.ReceiveCommand(L"video-mute\n" + image.wstring() + L"\n0");
-        app.ReceiveCommand(L"video-volume\n" + image.wstring() + L"\n20");
-        app.ReceiveCommand(L"video-speed\n" + image.wstring() + L"\n150");
+        app.ReceiveCommand(L"remove\n" + movedVideoA.wstring());
+        app.ReceiveCommand(L"remove\n" + movedVideoB.wstring());
+
+        const auto rejectedImage = data / L"静态图片.png";
+        { std::ofstream file(rejectedImage, std::ios::binary); }
+        app.Import({rejectedImage});
+        Expect(app.importResult_.added == 0 && app.importResult_.invalid == 1 && !app.InLibrary(rejectedImage),
+            "static image files are rejected from import");
+
+        const auto sampleVideo = data / L"示例视频.mp4";
+        { std::ofstream file(sampleVideo, std::ios::binary); }
+        app.Import({sampleVideo});
         loaded = Settings::Load(data);
-        Expect(loaded.videos.size() == 2 && SameVideoPath(loaded.videos.back(), image) &&
-            loaded.PreferencesFor(image).fit == FitMode::Fit && loaded.PreferencesFor(image).mute &&
-            loaded.PreferencesFor(image).volume == 100 && loaded.PreferencesFor(image).speed == 100,
-            "image import and per-wallpaper fit persist in a mixed library; image mute, volume and speed are ignored");
-        loaded.active = image;
+        loaded.active = sampleVideo;
         loaded.Save(data);
-        Expect(SameVideoPath(Settings::Load(data).active, image), "the active static wallpaper survives a restart");
+        Expect(SameVideoPath(Settings::Load(data).active, sampleVideo), "the active video wallpaper survives a restart");
         App signIn(Options{.tray = true, .testSession = true, .dataDirectory = data});
         signIn.RestoreSavedWallpaper();
         Expect(signIn.desktopRecovery_ == App::DesktopRecovery::SignIn && !signIn.Wallpaper(),
@@ -822,60 +811,17 @@ int RunSettingsTest(const fs::path& directory) {
         signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, desktopNotReady);
         signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, desktopNotReady);
         Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && !signIn.LastError().empty() &&
-            signIn.settings_.active == image && Settings::Load(data).active == image,
+            signIn.settings_.active == sampleVideo && Settings::Load(data).active == sampleVideo,
             "sign-in retries stop after three attempts and preserve the saved wallpaper for next time");
         signIn.RestoreSavedWallpaper();
         const Failure notFound(L"Missing wallpaper", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
         signIn.HandleDesktopRecoveryFailure(App::DesktopRecovery::SignIn, notFound);
         Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && signIn.failedVideoMissing_ &&
-            signIn.failedVideo_ == image, "sign-in reports a missing wallpaper without retrying");
+            signIn.failedVideo_ == sampleVideo, "sign-in reports a missing wallpaper without retrying");
         signIn.Stop();
         signIn.RestoreSavedWallpaper();
         Expect(signIn.desktopRecovery_ == App::DesktopRecovery::None && !signIn.Wallpaper(),
             "an empty wallpaper selection does not queue a restore at sign-in");
-        Player imagePlayer;
-        imagePlayer.Open(nullptr, nullptr, 0, image, true, FitMode::Fit);
-        Expect(imagePlayer.IsImage() && imagePlayer.IsReady() && imagePlayer.Width() == 2 && imagePlayer.Height() == 1,
-            "WIC decodes a static image without starting the video engine");
-        HDC dc = CreateCompatibleDC(nullptr);
-        CheckWin(dc != nullptr, L"创建后台图片验证设备失败");
-        BITMAPINFO bitmap{};
-        bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bitmap.bmiHeader.biWidth = 8;
-        bitmap.bmiHeader.biHeight = -8;
-        bitmap.bmiHeader.biPlanes = 1;
-        bitmap.bmiHeader.biBitCount = 32;
-        void* bits{};
-        HBITMAP surface = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!surface) {
-            const DWORD error = GetLastError();
-            DeleteDC(dc);
-            throw Failure(L"创建后台图片验证画布失败", HRESULT_FROM_WIN32(error));
-        }
-        const auto previous = SelectObject(dc, surface);
-        const RECT bounds{0, 0, 8, 8};
-        imagePlayer.PaintImage(dc, bounds);
-        Expect(GetPixel(dc, 0, 0) == RGB(0, 0, 0) && GetPixel(dc, 4, 4) == RGB(255, 0, 0),
-            "fit centers the static image with black bars");
-        imagePlayer.SetFit(FitMode::Fill);
-        imagePlayer.PaintImage(dc, bounds);
-        Expect(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 7, 7) == RGB(255, 0, 0),
-            "fill crops the static image to cover the output");
-        imagePlayer.SetFit(FitMode::Stretch);
-        imagePlayer.PaintImage(dc, bounds);
-        Expect(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 7, 7) == RGB(255, 0, 0),
-            "stretch covers the entire output");
-        const RECT dirty{4, 4, 8, 8};
-        SetPixel(dc, 0, 0, RGB(0, 255, 0));
-        imagePlayer.PaintImage(dc, bounds, &dirty);
-        Expect(imagePlayer.cachedBitmap_ != nullptr && GetPixel(dc, 0, 0) == RGB(0, 255, 0) &&
-            GetPixel(dc, 5, 5) == RGB(255, 0, 0),
-            "cached static image PaintImage blits only the dirty clip rectangle");
-        SelectObject(dc, previous);
-        DeleteObject(surface);
-        DeleteDC(dc);
-        imagePlayer.Close();
-        Expect(!imagePlayer.IsImage() && !imagePlayer.IsReady(), "closing the static wallpaper releases the decoded image");
         const auto quotedName = data / L" '单引号与前导空格'.mp4";
         Settings specialPaths;
         specialPaths.videos = {quotedName};
@@ -890,8 +836,6 @@ int RunSettingsTest(const fs::path& directory) {
         coverageGate.settings_.releaseOnCover = false;
         coverageGate.settings_.active.clear();
         Expect(!coverageGate.ShouldCheckDesktopCoverage(), "idle core skips desktop window enumeration");
-        coverageGate.settings_.active = image;
-        Expect(!coverageGate.ShouldCheckDesktopCoverage(), "static image wallpaper skips desktop window enumeration");
         coverageGate.settings_.active = first;
         coverageGate.policy_.manual = false;
         Expect(coverageGate.ShouldCheckDesktopCoverage(), "active video checks desktop coverage when automatic pause is enabled");
@@ -933,38 +877,6 @@ int RunSettingsTest(const fs::path& directory) {
             app.OnController(nullptr, MsgSnapshot, app.snapshotRevision_, 1) == 2,
             "mutating state advances the snapshot revision");
 
-        const auto largeImage = data / L"大图预缩放.bmp";
-        {
-            constexpr int largeW = 2000, largeH = 1000;
-            constexpr int rowBytes = largeW * 3;
-            constexpr int dataBytes = rowBytes * largeH;
-            constexpr int fileBytes = 54 + dataBytes;
-            unsigned char header[54]{
-                0x42, 0x4d,
-                static_cast<unsigned char>(fileBytes), static_cast<unsigned char>(fileBytes >> 8),
-                static_cast<unsigned char>(fileBytes >> 16), static_cast<unsigned char>(fileBytes >> 24),
-                0, 0, 0, 0, 54, 0, 0, 0,
-                40, 0, 0, 0,
-                static_cast<unsigned char>(largeW), static_cast<unsigned char>(largeW >> 8), 0, 0,
-                static_cast<unsigned char>(largeH), static_cast<unsigned char>(largeH >> 8), 0, 0,
-                1, 0, 24, 0, 0, 0, 0, 0,
-                static_cast<unsigned char>(dataBytes), static_cast<unsigned char>(dataBytes >> 8),
-                static_cast<unsigned char>(dataBytes >> 16), static_cast<unsigned char>(dataBytes >> 24)
-            };
-            std::vector<unsigned char> row(rowBytes);
-            for (int x = 0; x < largeW; ++x) row[static_cast<size_t>(x) * 3 + 2] = 200;
-            std::ofstream file(largeImage, std::ios::binary);
-            file.write(reinterpret_cast<const char*>(header), sizeof(header));
-            for (int y = 0; y < largeH; ++y) file.write(reinterpret_cast<const char*>(row.data()), rowBytes);
-            if (!file) throw Failure(L"无法写入大图测试文件", E_FAIL);
-        }
-        Player scaledImagePlayer;
-        scaledImagePlayer.OpenImage(largeImage, {400, 300});
-        Expect(scaledImagePlayer.Width() == 2000 && scaledImagePlayer.Height() == 1000 &&
-            scaledImagePlayer.DecodedWidth() == 600 && scaledImagePlayer.DecodedHeight() == 300 &&
-            scaledImagePlayer.imagePixels_.size() == 600U * 300U * 4U,
-            "oversized static wallpaper pre-scales to target physical cover resolution while preserving native dimensions");
-
         {
             Player firstGpu, secondGpu;
             const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
@@ -980,9 +892,6 @@ int RunSettingsTest(const fs::path& directory) {
                     secondGpu.composition_.Get() == firstGpu.composition_.Get() &&
                     secondGpu.AdapterName() == L"SharedAdapter",
                     "seamless video transition shares the D3D11 and DirectComposition devices");
-                secondGpu.Open(nullptr, nullptr, 0, image, true, FitMode::Fill);
-                Expect(!secondGpu.device_ && !secondGpu.composition_ && secondGpu.IsImage(),
-                    "switching from video to static image releases shared D3D11 and DirectComposition references");
             }
         }
 
@@ -998,27 +907,29 @@ int RunSettingsTest(const fs::path& directory) {
         const auto folderB = data / L"sourceB";
         fs::create_directories(folderSub);
         fs::create_directories(folderB);
-        const auto folderImg = folderA / L"folder-pic.bmp";
+        const auto folderIgnoredImg = folderA / L"ignored-pic.png";
+        const auto folderVidA = folderA / L"folder-vid-a.mkv";
         const auto folderVid = folderSub / L"folder-vid.mp4";
         const auto folderVidB = folderB / L"other-vid.mp4";
-        fs::copy_file(image, folderImg, fs::copy_options::overwrite_existing);
+        { std::ofstream file(folderIgnoredImg, std::ios::binary); }
+        { std::ofstream file(folderVidA, std::ios::binary); }
         { std::ofstream file(folderVid, std::ios::binary); }
         { std::ofstream file(folderVidB, std::ios::binary); }
-        app.Import({folderImg});
-        app.ReceiveCommand(L"video-fit\n" + folderImg.wstring() + L"\n2");
+        app.Import({folderVidA});
+        app.ReceiveCommand(L"video-fit\n" + folderVidA.wstring() + L"\n2");
         Expect(app.ReceiveCommand(L"add-folders\n" + folderA.wstring() + L"\n" + folderB.wstring()),
             "adding multiple folders succeeds");
         Expect(app.importResult_.foldersAdded == 2 && app.folderStatuses_.size() == 2 &&
-            app.folderStatuses_[0].imageCount == 1 && app.folderStatuses_[0].videoCount == 1 &&
-            app.folderStatuses_[1].videoCount == 1, "folders recursively discover images and videos");
+            app.folderStatuses_[0].videoCount == 2 && app.folderStatuses_[1].videoCount == 1 &&
+            !app.InLibrary(folderIgnoredImg), "folders recursively discover videos while ignoring static images");
         Expect(std::none_of(app.settings_.videos.begin(), app.settings_.videos.end(),
-            [&](const fs::path& entry) { return SameVideoPath(entry, folderImg); }) &&
-            app.settings_.PreferencesFor(folderImg).fit == FitMode::Stretch,
+            [&](const fs::path& entry) { return SameVideoPath(entry, folderVidA); }) &&
+            app.settings_.PreferencesFor(folderVidA).fit == FitMode::Stretch,
             "adding a folder absorbs standalone files inside it while preserving their preferences");
         app.ReceiveCommand(L"video-volume\n" + folderVid.wstring() + L"\n25");
         auto reloadedFolders = Settings::Load(data);
         Expect(reloadedFolders.folders.size() == 2 &&
-            reloadedFolders.PreferencesFor(folderImg).fit == FitMode::Stretch &&
+            reloadedFolders.PreferencesFor(folderVidA).fit == FitMode::Stretch &&
             reloadedFolders.PreferencesFor(folderVid).volume == 25,
             "folder sources and folder-item preferences persist across reload");
         app.ReceiveCommand(L"remove\n" + folderVid.wstring());
@@ -1027,26 +938,26 @@ int RunSettingsTest(const fs::path& directory) {
         app.Import({folderVid});
         Expect(app.InLibrary(folderVid) && Settings::Load(data).excluded.empty(),
             "re-importing an excluded folder wallpaper restores it");
-        const auto addedLater = folderB / L"later.png";
-        fs::copy_file(image, addedLater, fs::copy_options::overwrite_existing);
+        const auto addedLater = folderB / L"later.webm";
+        { std::ofstream file(addedLater, std::ios::binary); }
         app.ReceiveCommand(L"rescan");
-        Expect(app.InLibrary(addedLater) && app.folderStatuses_[1].imageCount == 1,
+        Expect(app.InLibrary(addedLater) && app.folderStatuses_[1].videoCount == 2,
             "rescan discovers files added later to watched folders");
         app.ReceiveCommand(L"remove-folder\n" + folderA.wstring());
-        Expect(app.settings_.folders.size() == 1 && !app.InLibrary(folderImg) && !app.InLibrary(folderVid),
+        Expect(app.settings_.folders.size() == 1 && !app.InLibrary(folderVidA) && !app.InLibrary(folderVid),
             "removing a folder removes its discovered entries from the library");
 
         // NTFS File ID tracking, folder-boundary rules, and linked bug regressions.
         Expect(IsInRecycleBin(L"C:\\$Recycle.Bin\\S-1-5-21-123\\$R1234.mp4") &&
-            IsInRecycleBin(L"D:\\RECYCLER\\old.png") &&
+            IsInRecycleBin(L"D:\\RECYCLER\\old.mp4") &&
             !IsInRecycleBin(L"D:\\Wallpapers\\normal.mp4"),
             "recycle bin path filter rejects recycled paths while allowing normal paths");
-        const auto idStandaloneOld = data / L"standalone-old.bmp";
-        const auto idStandaloneRenamed = data / L"standalone-renamed.bmp";
+        const auto idStandaloneOld = data / L"standalone-old.mp4";
+        const auto idStandaloneRenamed = data / L"standalone-renamed.mp4";
         const auto idStandaloneMovedDir = data / L"moved-standalone";
-        const auto idStandaloneMoved = idStandaloneMovedDir / L"standalone-moved.bmp";
+        const auto idStandaloneMoved = idStandaloneMovedDir / L"standalone-moved.mp4";
         fs::create_directories(idStandaloneMovedDir);
-        fs::copy_file(image, idStandaloneOld, fs::copy_options::overwrite_existing);
+        { std::ofstream file(idStandaloneOld, std::ios::binary); }
         app.Import({idStandaloneOld});
         app.ReceiveCommand(L"video-fit\n" + idStandaloneOld.wstring() + L"\n2");
         app.settings_.active = idStandaloneOld;
@@ -1082,10 +993,10 @@ int RunSettingsTest(const fs::path& directory) {
         const auto trackOutside = data / L"outside-folder";
         fs::create_directories(trackSub);
         fs::create_directories(trackOutside);
-        const auto trackFileOld = trackFolder / L"inside-old.bmp";
-        const auto trackFileRenamed = trackSub / L"inside-renamed.bmp";
-        const auto trackFileEscaped = trackOutside / L"escaped.bmp";
-        fs::copy_file(image, trackFileOld, fs::copy_options::overwrite_existing);
+        const auto trackFileOld = trackFolder / L"inside-old.mp4";
+        const auto trackFileRenamed = trackSub / L"inside-renamed.mp4";
+        const auto trackFileEscaped = trackOutside / L"escaped.mp4";
+        { std::ofstream file(trackFileOld, std::ios::binary); }
         Expect(app.ReceiveCommand(L"add-folders\n" + trackFolder.wstring()), "adding tracked folder succeeds");
         app.ReceiveCommand(L"video-fit\n" + trackFileOld.wstring() + L"\n1");
         app.settings_.active = trackFileOld;
@@ -1106,16 +1017,16 @@ int RunSettingsTest(const fs::path& directory) {
             app.settings_.active.empty() && !app.settings_.HasPreferences(trackFileRenamed),
             "moving a folder wallpaper outside watched folders does not follow, clears active safely, and prunes orphaned options");
 
-        const auto trackFile2Old = trackFolder / L"folder-pic2.bmp";
-        fs::copy_file(image, trackFile2Old, fs::copy_options::overwrite_existing);
+        const auto trackFile2Old = trackFolder / L"folder-vid2.mp4";
+        { std::ofstream file(trackFile2Old, std::ios::binary); }
         app.ReceiveCommand(L"rescan");
         app.ReceiveCommand(L"video-fit\n" + trackFile2Old.wstring() + L"\n2");
         app.settings_.active = trackFile2Old;
         app.Save();
         const auto trackFolderRenamed = data / L"track-folder-renamed";
         fs::rename(trackFolder, trackFolderRenamed);
-        const auto trackFile2Moved = trackFolderRenamed / L"folder-pic2-renamed.bmp";
-        fs::rename(trackFolderRenamed / L"folder-pic2.bmp", trackFile2Moved);
+        const auto trackFile2Moved = trackFolderRenamed / L"folder-vid2-renamed.mp4";
+        fs::rename(trackFolderRenamed / L"folder-vid2.mp4", trackFile2Moved);
         app.ReceiveCommand(L"rescan");
         Expect(std::any_of(app.settings_.folders.begin(), app.settings_.folders.end(),
             [&](const fs::path& f) { return SameVideoPath(f, trackFolderRenamed); }) &&
@@ -1126,13 +1037,13 @@ int RunSettingsTest(const fs::path& directory) {
             SameVideoPath(app.settings_.active, trackFile2Moved),
             "simultaneous folder rename and inner file rename auto-track via NTFS File IDs");
 
-        const auto folderMissing = trackFolderRenamed / L"manual-missing.bmp";
-        const auto folderReplacement = trackFolderRenamed / L"manual-replacement.bmp";
-        fs::copy_file(image, folderMissing, fs::copy_options::overwrite_existing);
+        const auto folderMissing = trackFolderRenamed / L"manual-missing.mp4";
+        const auto folderReplacement = trackFolderRenamed / L"manual-replacement.mp4";
+        { std::ofstream file(folderMissing, std::ios::binary); }
         app.ReceiveCommand(L"rescan");
         app.ReceiveCommand(L"video-fit\n" + folderMissing.wstring() + L"\n1");
         fs::remove(folderMissing);
-        fs::copy_file(image, folderReplacement, fs::copy_options::overwrite_existing);
+        { std::ofstream file(folderReplacement, std::ios::binary); }
         Expect(app.Relocate(folderMissing, folderReplacement) &&
             app.InLibrary(folderReplacement) && !app.InLibrary(folderMissing) &&
             app.settings_.PreferencesFor(folderReplacement).fit == FitMode::Fit &&
@@ -1140,9 +1051,9 @@ int RunSettingsTest(const fs::path& directory) {
             "manual relocate works for folder-owned wallpapers and transfers preferences");
 
         // Standalone file moved into a watched folder is absorbed without duplicates.
-        const auto absorbSrc = data / L"absorb-standalone.bmp";
-        const auto absorbDst = trackFolderRenamed / L"absorbed-inside.bmp";
-        fs::copy_file(image, absorbSrc, fs::copy_options::overwrite_existing);
+        const auto absorbSrc = data / L"absorb-standalone.mp4";
+        const auto absorbDst = trackFolderRenamed / L"absorbed-inside.mp4";
+        { std::ofstream file(absorbSrc, std::ios::binary); }
         app.Import({absorbSrc});
         app.ReceiveCommand(L"video-fit\n" + absorbSrc.wstring() + L"\n2");
         fs::rename(absorbSrc, absorbDst);
@@ -1155,7 +1066,7 @@ int RunSettingsTest(const fs::path& directory) {
 
         // Excluded folder wallpaper renamed inside the folder remains excluded, and restore commands recover it.
         app.ReceiveCommand(L"remove\n" + absorbDst.wstring());
-        const auto absorbRenamed = trackFolderRenamed / L"absorbed-excluded-renamed.bmp";
+        const auto absorbRenamed = trackFolderRenamed / L"absorbed-excluded-renamed.mp4";
         fs::rename(absorbDst, absorbRenamed);
         app.ReceiveCommand(L"rescan");
         Expect(!app.InLibrary(absorbRenamed) &&
@@ -1175,10 +1086,10 @@ int RunSettingsTest(const fs::path& directory) {
         // Manual folder relocation rebases preferences and active selection.
         const auto relocateTarget = data / L"relocated-folder-dest";
         fs::create_directories(relocateTarget);
-        const auto relocatedPic = relocateTarget / L"keep-pref.bmp";
-        fs::copy_file(image, relocatedPic, fs::copy_options::overwrite_existing);
+        const auto relocatedVid = relocateTarget / L"keep-pref.mp4";
+        { std::ofstream file(relocatedVid, std::ios::binary); }
         const auto offlineFolder = data / L"unplugged-folder";
-        const auto offlinePrefFile = offlineFolder / L"keep-pref.bmp";
+        const auto offlinePrefFile = offlineFolder / L"keep-pref.mp4";
         app.settings_.folders.push_back(offlineFolder);
         app.settings_.SetPreferences(offlinePrefFile, {true, 100, FitMode::Fit, 150}, false);
         app.Save();
@@ -1191,28 +1102,12 @@ int RunSettingsTest(const fs::path& directory) {
             [&](const fs::path& f) { return SameVideoPath(f, relocateTarget); }) &&
             std::none_of(app.settings_.folders.begin(), app.settings_.folders.end(),
                 [&](const fs::path& f) { return SameVideoPath(f, offlineFolder); }) &&
-            app.InLibrary(relocatedPic) &&
-            app.settings_.PreferencesFor(relocatedPic).fit == FitMode::Fit &&
-            app.settings_.PreferencesFor(relocatedPic).speed == 150,
+            app.InLibrary(relocatedVid) &&
+            app.settings_.PreferencesFor(relocatedVid).fit == FitMode::Fit &&
+            app.settings_.PreferencesFor(relocatedVid).speed == 150,
             "relocate-folder updates the folder source and rebases per-wallpaper preferences");
         app.ReceiveCommand(L"remove-folder\n" + relocateTarget.wstring());
         app.ReceiveCommand(L"remove-folder\n" + trackFolderRenamed.wstring());
-
-        // Static image player keeps its cached path synced after in-place rename.
-        Player renameImgPlayer;
-        renameImgPlayer.Open(nullptr, nullptr, 0, image, true, FitMode::Fill);
-        const auto renamedImagePath = data / L"sync-path-check.bmp";
-        renameImgPlayer.UpdateImagePath(renamedImagePath);
-        Expect(SameVideoPath(renameImgPlayer.imagePath_, renamedImagePath),
-            "static image player updates its cached file path after rename");
-        renameImgPlayer.Close();
-
-        app.settings_.manualPaused = true;
-        app.policy_.manual = true;
-        app.pendingVideo_ = image;
-        app.CommitWallpaper();
-        Expect(!app.policy_.manual && !app.settings_.manualPaused,
-            "committing a static image clears stale manual pause");
 
         // Alt+Tab, Task View, Snap Assist, and transient shell overlays must not trigger coverage pause/release.
         Expect(IsIgnoredCoverageWindow(L"XamlExplorerHostIslandWindow", WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) &&
@@ -1242,6 +1137,134 @@ int RunSettingsTest(const fs::path& directory) {
         if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr))
             Expect(GetWindowCoverage(tray, GetCurrentProcessId()) == DesktopCoverage::None,
                 "live taskbar window never reports coverage");
+
+        // Cloud reparse tags (OneDrive / Cloud Files) must not be treated as symlink/junction loops.
+        Expect(IsNameSurrogateReparseTag(IO_REPARSE_TAG_SYMLINK) &&
+            IsNameSurrogateReparseTag(IO_REPARSE_TAG_MOUNT_POINT) &&
+            !IsNameSurrogateReparseTag(IO_REPARSE_TAG_CLOUD) &&
+            !IsNameSurrogateReparseTag(IO_REPARSE_TAG_CLOUD_1) &&
+            !IsNameSurrogateReparseTag(0) &&
+            !IsLinkReparsePoint(data),
+            "reparse-point filter skips symlink/junction surrogates while allowing cloud-synced folders");
+
+        // Battery and Energy Saver policy evaluation, persistence, and coverage-timer short-circuit.
+        PolicyState powerPolicy{};
+        powerPolicy.batteryPolicy = BatteryPolicy::Continue;
+        powerPolicy.onBattery = true;
+        powerPolicy.energySaver = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::None,
+            "battery policy Continue keeps video running on battery and energy saver");
+        powerPolicy.batteryPolicy = BatteryPolicy::PauseOnEnergySaver;
+        powerPolicy.energySaver = false;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::None,
+            "battery policy PauseOnEnergySaver keeps video running on battery when saver is off");
+        powerPolicy.energySaver = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::EnergySaver,
+            "battery policy PauseOnEnergySaver pauses video when energy saver is active");
+        powerPolicy.batteryPolicy = BatteryPolicy::PauseOnBatteryOrSaver;
+        powerPolicy.energySaver = false;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::OnBattery,
+            "battery policy PauseOnBatteryOrSaver pauses video when running on battery");
+        powerPolicy.manual = true;
+        Expect(EvaluatePolicy(powerPolicy) == PauseReason::Manual,
+            "manual pause keeps priority over battery pause");
+
+        Expect(app.ReceiveCommand(L"battery-policy\n1") &&
+            app.settings_.batteryPolicy == BatteryPolicy::PauseOnEnergySaver &&
+            Settings::Load(data).batteryPolicy == BatteryPolicy::PauseOnEnergySaver,
+            "battery-policy command persists across settings reload");
+        Expect(app.ReceiveCommand(L"battery-policy\n2") &&
+            app.settings_.batteryPolicy == BatteryPolicy::PauseOnBatteryOrSaver &&
+            Rejected(L"battery-policy\n3") && Rejected(L"battery-policy\n-1"),
+            "battery-policy accepts valid modes and rejects out-of-range values");
+
+        app.settings_.active = first;
+        app.settings_.pauseFullscreen = true;
+        app.settings_.releaseOnCover = false;
+        app.policy_.manual = false;
+        app.policy_.onBattery = true;
+        app.policy_.energySaver = false;
+        Expect(!app.ShouldCheckDesktopCoverage(),
+            "coverage detection stops while video is paused on battery without resource release");
+        app.settings_.releaseOnCover = true;
+        app.autoUnloaded_ = false;
+        Expect(app.ShouldCheckDesktopCoverage(),
+            "coverage detection remains active on battery when resource release on cover is enabled");
+        app.policy_.onBattery = false;
+        app.policy_.energySaver = false;
+        app.settings_.releaseOnCover = false;
+
+        // Slideshow persistence, candidate selection (sequential and random shuffle bag), and defer gating.
+        Expect(app.ReceiveCommand(L"slideshow\n30\n1") &&
+            app.settings_.slideshowInterval == 30 &&
+            app.settings_.slideshowMode == SlideshowMode::Random &&
+            Settings::Load(data).slideshowInterval == 30 &&
+            Settings::Load(data).slideshowMode == SlideshowMode::Random,
+            "slideshow interval and mode persist across settings reload");
+        Expect(Rejected(L"slideshow\n1441\n0") && Rejected(L"slideshow\n15\n2") &&
+            Rejected(L"slideshow\n15\n0\n0") && Rejected(L"slideshow\n15"),
+            "invalid slideshow arguments are rejected");
+
+        const auto slideVid1 = data / L"slide-1.mp4";
+        const auto slideVid2 = data / L"slide-2.mkv";
+        const auto slideVid3 = data / L"slide-3.webm";
+        const auto slideVid4 = data / L"slide-4.mov";
+        { std::ofstream f(slideVid1, std::ios::binary); }
+        { std::ofstream f(slideVid2, std::ios::binary); }
+        { std::ofstream f(slideVid3, std::ios::binary); }
+        { std::ofstream f(slideVid4, std::ios::binary); }
+        app.settings_.folders.clear();
+        app.settings_.excluded.clear();
+        app.settings_.videos = {slideVid1, slideVid2, slideVid3, slideVid4};
+        app.settings_.active = slideVid1;
+        app.pendingVideo_.clear();
+        app.RebuildLibrary();
+
+        app.settings_.slideshowInterval = 15;
+        app.settings_.slideshowMode = SlideshowMode::Sequential;
+        Expect(app.EligibleSlideshowWallpapers().size() == 4,
+            "slideshow test library isolates exactly four valid videos");
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideVid2),
+            "sequential slideshow picks the next wallpaper in library order");
+        app.settings_.active = slideVid4;
+        Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), slideVid1),
+            "sequential slideshow wraps around from the last wallpaper to the first");
+
+        app.settings_.slideshowMode = SlideshowMode::Random;
+        app.slideshowPlayed_.clear();
+        app.settings_.active = slideVid1;
+        std::vector<fs::path> visited{slideVid1};
+        bool repeatedBackToBack = false;
+        for (int step = 0; step < 3; ++step) {
+            const auto nextSlide = app.PickNextSlideshowWallpaper(true);
+            if (nextSlide.empty() || SameVideoPath(nextSlide, app.settings_.active)) repeatedBackToBack = true;
+            if (std::none_of(visited.begin(), visited.end(), [&](const fs::path& p) { return SameVideoPath(p, nextSlide); }))
+                visited.push_back(nextSlide);
+            app.settings_.active = nextSlide;
+        }
+        const auto afterCycle = app.PickNextSlideshowWallpaper(true);
+        Expect(!repeatedBackToBack && visited.size() == 4 &&
+            !afterCycle.empty() && !SameVideoPath(afterCycle, app.settings_.active),
+            "random slideshow shuffle bag visits every eligible wallpaper before repeating and avoids immediate repeats");
+
+        app.currentReason_ = PauseReason::None;
+        app.policy_.manual = false;
+        app.policy_.locked = false;
+        app.policy_.displayOff = false;
+        app.policy_.suspended = false;
+        app.policy_.fullscreen = false;
+        app.policy_.windowCovered = false;
+        app.settings_.active = slideVid1;
+        Expect(app.CanAutoAdvanceSlideshow(), "slideshow auto-advance is enabled while active wallpaper runs freely");
+        app.policy_.fullscreen = true;
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow auto-advance defers while desktop is covered by fullscreen");
+        app.policy_.fullscreen = false;
+        app.currentReason_ = PauseReason::OnBattery;
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow auto-advance defers while video is paused on battery");
+        app.currentReason_ = PauseReason::None;
+        app.settings_.active.clear();
+        Expect(!app.CanAutoAdvanceSlideshow(), "slideshow does not hijack desktop when no wallpaper is active");
+        app.ReceiveCommand(L"slideshow\n0\n0");
 
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {

@@ -9,7 +9,7 @@ public sealed class WallpaperSettingsTests
     private static CoreState Snapshot => new() { Version = CoreClient.ExpectedVersion, Protocol = CoreClient.ExpectedProtocol, ProcessId = 42,
         Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\b.mp4"], Active = @"C:\wallpapers\a.mp4",
         VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100, Speed = 100 }, new() { Fit = 2, Muted = false, Volume = 45, Speed = 125 }],
-        Folders = [new() { Path = @"C:\wallpapers", Available = true, ImageCount = 0, VideoCount = 2 }],
+        Folders = [new() { Path = @"C:\wallpapers", Available = true, VideoCount = 2 }],
         StandaloneFiles = [@"C:\wallpapers\a.mp4"], StandaloneFileStates = [true],
         Excluded = [@"C:\wallpapers\hidden.mp4"] };
 
@@ -43,6 +43,11 @@ public sealed class WallpaperSettingsTests
             Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { VideoSettings = settings }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Volume = 101 }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Speed = 250 }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { BatteryPolicy = -1 }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { BatteryPolicy = 3 }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { SlideshowInterval = -1 }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { SlideshowInterval = 1441 }, 42));
+        Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { SlideshowMode = 2 }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { StandaloneFileStates = [true, false] }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Excluded = [@"relative\x.mp4"] }, 42));
         Assert.ThrowsExactly<IOException>(() => CoreClient.ValidateState(Snapshot with { Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\A.mp4"] }, 42));
@@ -78,6 +83,9 @@ public sealed class WallpaperSettingsTests
         Assert.AreEqual(45, state.Volume);
         Assert.AreEqual(125, state.Speed);
         Assert.AreEqual(2, state.Fit);
+        Assert.AreEqual(2, state.BatteryPolicy);
+        Assert.AreEqual(0, state.SlideshowInterval);
+        Assert.AreEqual(0, state.SlideshowMode);
         Assert.IsTrue(state.MuteOnOtherAudio);
     }
 }

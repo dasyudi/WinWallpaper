@@ -65,8 +65,11 @@ void App::PublishStatus() {
     body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
     body.append(",\"PauseFullscreen\":"); body.append(settings_.pauseFullscreen ? "true" : "false");
     body.append(",\"ReleaseOnCover\":"); body.append(settings_.releaseOnCover ? "true" : "false");
+    body.append(",\"BatteryPolicy\":"); body.append(std::to_string(static_cast<int>(settings_.batteryPolicy)));
     body.append(",\"MuteOnOtherAudio\":"); body.append(settings_.muteOnOtherAudio ? "true" : "false");
     body.append(",\"MutedByOtherAudio\":"); body.append(otherAudioMuted_ ? "true" : "false");
+    body.append(",\"SlideshowInterval\":"); body.append(std::to_string(std::clamp(settings_.slideshowInterval, 0, MaxSlideshowInterval)));
+    body.append(",\"SlideshowMode\":"); body.append(std::to_string(static_cast<int>(settings_.slideshowMode)));
     body.append(",\"LibraryTruncated\":"); body.append(std::to_string(libraryTruncated_));
     body.append(",\"Startup\":"); body.append(startup != StartupState::Disabled ? "true" : "false");
     body.append(",\"StartupNeedsUpdate\":"); body.append(startup == StartupState::NeedsUpdate ? "true" : "false");
@@ -92,7 +95,6 @@ void App::PublishStatus() {
         const auto& folder = folderStatuses_[i];
         body.append("{\"Path\":"); AppendJsonString(body, folder.path.wstring());
         body.append(",\"Available\":"); body.append(folder.available ? "true" : "false");
-        body.append(",\"ImageCount\":"); body.append(std::to_string(folder.imageCount));
         body.append(",\"VideoCount\":"); body.append(std::to_string(folder.videoCount));
         body.push_back('}');
     }
@@ -208,7 +210,7 @@ bool App::ReceiveCommand(const std::wstring& text) {
             pendingVideo_.clear();
             if (restored) {
                 const auto prefs = settings_.PreferencesFor(settings_.active);
-                if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+                if (player_->HasAudioPipeline() != prefs.AudioEnabled())
                     ReloadAudioMode();
                 RefreshPolicy();
             } else {
@@ -234,19 +236,16 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::Pause:
     case CommandKind::Resume:
-        if (IsImage(PlaybackPath())) break;
         policy_.manual = command.kind == CommandKind::Pause;
         settings_.manualPaused = policy_.manual; RefreshPolicy(); Save(); break;
     case CommandKind::Stop: Stop(); break;
     case CommandKind::Mute: {
-        if (IsImage(PlaybackPath())) break;
         if (PlaybackPath().empty()) { settings_.mute = argument() == L"1"; Save(); break; }
         auto preferences = settings_.PreferencesFor(PlaybackPath());
         preferences.mute = argument() == L"1";
         SetWallpaperPreferences(PlaybackPath(), preferences); break;
     }
     case CommandKind::Volume: {
-        if (IsImage(PlaybackPath())) break;
         const int volume = std::stoi(argument());
         if (PlaybackPath().empty()) { settings_.volume = volume; Save(); break; }
         auto preferences = settings_.PreferencesFor(PlaybackPath());
@@ -261,17 +260,13 @@ bool App::ReceiveCommand(const std::wstring& text) {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
-            if (IsImage(path)) break;
             preferences.mute = command.arguments[1] == L"1";
         } else if (command.kind == CommandKind::VideoVolume) {
-            if (IsImage(path)) break;
             preferences.volume = std::stoi(command.arguments[1]);
         } else if (command.kind == CommandKind::VideoAudio) {
-            if (IsImage(path)) break;
             preferences.mute = command.arguments[1] == L"1";
             preferences.volume = std::stoi(command.arguments[2]);
         } else if (command.kind == CommandKind::VideoSpeed) {
-            if (IsImage(path)) break;
             preferences.speed = std::stoi(command.arguments[1]);
         } else {
             preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
@@ -284,8 +279,23 @@ bool App::ReceiveCommand(const std::wstring& text) {
         settings_.pauseFullscreen = argument() != L"0";
         settings_.releaseOnCover = argument() == L"2";
         RefreshPolicy(); Save(); break;
+    case CommandKind::BatteryPolicy:
+        settings_.batteryPolicy = static_cast<BatteryPolicy>(std::stoi(argument()));
+        RefreshPolicy(); Save(); break;
     case CommandKind::MuteOnOtherAudio:
         settings_.muteOnOtherAudio = argument() == L"1"; RefreshPolicy(); Save(); break;
+    case CommandKind::Slideshow: {
+        const int interval = std::stoi(command.arguments[0]);
+        const auto mode = static_cast<SlideshowMode>(std::stoi(command.arguments[1]));
+        if (mode != settings_.slideshowMode)
+            slideshowPlayed_.clear();
+        settings_.slideshowInterval = interval;
+        settings_.slideshowMode = mode;
+        ResetSlideshowSchedule();
+        Save(); break;
+    }
+    case CommandKind::NextWallpaper:
+        accepted = AdvanceSlideshow(true); break;
     case CommandKind::Startup:
         if (options_.smoke || options_.testSession) throw Failure(L"测试会话不修改系统启动项", E_ACCESSDENIED);
         SetStartupEnabled(argument() == L"1");
@@ -328,12 +338,12 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     if (preferences.fit != previous.fit) {
         target->SetFit(preferences.fit);
     }
-    if (preferences.speed != previous.speed && !target->IsImage()) {
+    if (preferences.speed != previous.speed) {
         target->SetSpeed(preferences.speed);
     }
     if (preferences.mute != previous.mute || preferences.volume != previous.volume) {
         if (!preferences.AudioEnabled() && target == player_.get()) otherAudioMuted_ = false;
-        if (target == player_.get() && !target->IsImage() && wallpaper_ &&
+        if (target == player_.get() && wallpaper_ &&
             target->HasAudioPipeline() != preferences.AudioEnabled()) {
             ReloadAudioMode();
         } else {
@@ -357,8 +367,6 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
     for (const auto& [oldPath, newPath] : paths) {
         const auto original = NormalizeWallpaperPath(oldPath);
         const auto replacement = NormalizeWallpaperPath(newPath);
-        if (IsImage(original) != IsImage(replacement))
-            throw Failure(L"请选择与原壁纸类型相同的文件。", E_INVALIDARG);
         if (batch && !SameVideoPath(original.filename(), replacement.filename()))
             throw Failure(L"批量修复需要与原文件同名。", E_INVALIDARG);
         const auto entry = std::find_if(next.videos.begin(), next.videos.end(),

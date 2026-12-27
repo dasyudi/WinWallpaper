@@ -20,7 +20,6 @@ public sealed record FolderSource
 {
     public string Path { get; init; } = "";
     public bool Available { get; init; }
-    public int ImageCount { get; init; }
     public int VideoCount { get; init; }
 }
 
@@ -53,8 +52,11 @@ public sealed record CoreState
     public int Speed { get; init; } = 100;
     public bool PauseFullscreen { get; init; } = true;
     public bool ReleaseOnCover { get; init; }
+    public int BatteryPolicy { get; init; } = 2;
     public bool MuteOnOtherAudio { get; init; } = true;
     public bool MutedByOtherAudio { get; init; }
+    public int SlideshowInterval { get; init; }
+    public int SlideshowMode { get; init; }
     public int LibraryTruncated { get; init; }
     public bool Startup { get; init; }
     public bool StartupNeedsUpdate { get; init; }
@@ -82,12 +84,13 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
-    internal const int ExpectedProtocol = 5;
+    internal const int ExpectedProtocol = 6;
     internal const int MaxVideos = 500;
     internal const int MaxFolders = 50;
     internal const int MaxExcluded = 2000;
     internal const int MinSpeed = 50;
     internal const int MaxSpeed = 200;
+    internal const int MaxSlideshowInterval = 1440;
     internal static string ExpectedVersion { get; } =
         typeof(CoreClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion.Split('+')[0]
@@ -216,6 +219,9 @@ internal sealed class CoreClient
             state.Active is null || state.PendingVideo is null || state.Status is null || state.Error is null ||
             state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 ||
             state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 || state.Speed is < MinSpeed or > MaxSpeed ||
+            state.BatteryPolicy is < 0 or > 2 ||
+            state.SlideshowInterval is < 0 or > MaxSlideshowInterval ||
+            state.SlideshowMode is < 0 or > 1 ||
             state.LibraryTruncated < 0 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
@@ -240,7 +246,7 @@ internal sealed class CoreClient
             return full.Length > 3 ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : full;
         }
         if (state.Folders is null || state.Folders.Length > MaxFolders ||
-            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.ImageCount < 0 || folder.VideoCount < 0))
+            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.VideoCount < 0))
             throw new IOException("壁纸文件夹来源包含无效数据。");
         var folderPaths = new FolderSource[state.Folders.Length];
         var folderSet = new HashSet<string>(folderPaths.Length, StringComparer.OrdinalIgnoreCase);

@@ -6,18 +6,15 @@ if (-not (Test-Path -LiteralPath $dotnet)) { throw '需要已安装的微软 .NE
 $reports = Join-Path $PSScriptRoot 'artifacts\background'
 New-Item -ItemType Directory -Path $reports -Force | Out-Null
 [xml]$markup = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ui\MainWindow.xaml') -Raw -Encoding UTF8
-foreach ($name in @('ImagesGrid', 'VideosGrid')) {
-    $grid = $markup.SelectSingleNode("//*[local-name()='GridView' and @*[local-name()='Name']='$name']")
-    if (-not $grid -or $grid.SelectSingleNode('ancestor::*[local-name()="ScrollViewer"]') -or
-        -not $grid.SelectSingleNode('.//*[local-name()="ItemsWrapGrid"]')) {
-        throw "$name 必须使用有界的自身滚动和虚拟化面板。"
-    }
+$videosGrid = $markup.SelectSingleNode('//*[local-name()="GridView" and @*[local-name()="Name"]="VideosGrid"]')
+if (-not $videosGrid -or $videosGrid.SelectSingleNode('ancestor::*[local-name()="ScrollViewer"]') -or
+    -not $videosGrid.SelectSingleNode('.//*[local-name()="ItemsWrapGrid"]')) {
+    throw 'VideosGrid 必须使用有界的自身滚动和虚拟化面板。'
 }
-$images = $markup.SelectSingleNode('//*[local-name()="GridView" and @*[local-name()="Name"]="ImagesGrid"]')
-if (-not $images.SelectSingleNode('following::*[local-name()="GridView" and @*[local-name()="Name"]="VideosGrid"]')) {
-    throw '图片库必须位于视频库上方。'
+if ($markup.SelectSingleNode('//*[local-name()="GridView" and @*[local-name()="Name"]="ImagesGrid"]')) {
+    throw '视频壁纸版不应保留静态图片网格。'
 }
-'PASS Both wallpaper sections retain bounded scrolling and virtualization, with images first' |
+'PASS Video wallpaper grid retains bounded scrolling and virtualization without static image sections' |
     Set-Content -LiteralPath (Join-Path $reports 'layout-test.txt') -Encoding utf8
 if ($markup.SelectSingleNode('//*[@*[local-name()="Name"]="MuteToggle" or @*[local-name()="Name"]="FitSelector"]')) {
     throw '画面适配和静音只能出现在单张壁纸设置中。'

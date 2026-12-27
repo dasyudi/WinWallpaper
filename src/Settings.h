@@ -1,5 +1,6 @@
 #pragma once
 #include "Common.h"
+#include "Policy.h"
 #include "Protocol.h"
 #include <array>
 namespace qj {
@@ -7,7 +8,9 @@ inline constexpr size_t MaxFileIds = MaxVideos * 2 + MaxFolders + MaxExcluded + 
 inline constexpr int MinPlaybackSpeed = 50;
 inline constexpr int MaxPlaybackSpeed = 200;
 inline constexpr int DefaultPlaybackSpeed = 100;
+inline constexpr int MaxSlideshowInterval = 1440;
 enum class FitMode { Fill, Fit, Stretch };
+enum class SlideshowMode { Sequential = 0, Random = 1 };
 struct WallpaperPreferences {
     bool mute{true};
     int volume{100};
@@ -42,7 +45,10 @@ struct Settings {
     int volume{100};
     bool pauseFullscreen{true};
     bool releaseOnCover{};
+    BatteryPolicy batteryPolicy{BatteryPolicy::PauseOnBatteryOrSaver};
     bool muteOnOtherAudio{true};
+    int slideshowInterval{};
+    SlideshowMode slideshowMode{SlideshowMode::Sequential};
     bool manualPaused{};
     FitMode fit{FitMode::Fill};
     std::vector<WallpaperOptions> wallpaperOptions;
@@ -66,6 +72,8 @@ bool IsPathUnderFolder(const fs::path& file, const fs::path& folder);
 fs::path RebasePathUnderFolder(const fs::path& file, const fs::path& oldFolder, const fs::path& newFolder);
 bool SameVideoPath(const fs::path& left, const fs::path& right);
 bool IsInRecycleBin(const fs::path& path);
+bool IsNameSurrogateReparseTag(DWORD reparseTag);
+bool IsLinkReparsePoint(const fs::path& path);
 FileIdentity ReadFileIdentity(const fs::path& path, bool directory);
 fs::path ResolveFileByIdentity(const FileIdentity& identity, bool expectDirectory, const fs::path& hintPath = {});
 enum class StartupState { Disabled, Current, NeedsUpdate };

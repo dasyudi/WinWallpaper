@@ -15,7 +15,7 @@
 
 namespace qj {
 namespace {
-constexpr UINT_PTR PolicyTimer = 1, TestTimer = 2;
+constexpr UINT_PTR PolicyTimer = 1, TestTimer = 2, SlideshowTimer = 3;
 constexpr ULONGLONG PlaybackLoadTimeout = 15000;
 constexpr ULONGLONG DesktopRetryDelay = 3000;
 constexpr UINT DesktopRecoveryAttempts = 3;
@@ -43,10 +43,6 @@ std::wstring TruncateText(std::wstring text, size_t maxLength) {
     text.resize(maxLength - 1);
     text.push_back(L'…');
     return text;
-}
-bool IsReparsePoint(const fs::path& path) {
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 void CloseWallpaperWindow(HWND& window) {
     const auto handle = std::exchange(window, nullptr);
@@ -161,12 +157,16 @@ std::wstring FormatSpeedSuffix(int speed) {
 }
 }
 App::App(Options options) : options_(std::move(options)) {
+    std::random_device rd;
+    const uint64_t seed = (static_cast<uint64_t>(rd()) << 32) ^ rd() ^ GetTickCount64() ^ GetCurrentProcessId();
+    slideshowRng_.seed(seed);
     dataDirectory_ = options_.smoke ? options_.reportDirectory / L"data" :
         options_.dataDirectory.empty() ? DefaultDataDirectory() : options_.dataDirectory;
     settings_ = options_.smoke ? Settings{} : Settings::Load(dataDirectory_);
     ReconcileLibrary(!options_.smoke, true);
     policy_.manual = settings_.manualPaused;
     policy_.pauseFullscreen = settings_.pauseFullscreen;
+    policy_.batteryPolicy = settings_.batteryPolicy;
     icon_ = MakeIcon();
 }
 App::~App() {
@@ -175,8 +175,11 @@ App::~App() {
     Stop(false);
     audioEnumerator_.Reset();
     if (policyTimerActive_ && controller_) KillTimer(controller_, PolicyTimer);
+    if (slideshowTimerActive_ && controller_) KillTimer(controller_, SlideshowTimer);
     if (tray_.hWnd) Shell_NotifyIconW(NIM_DELETE, &tray_);
     if (sessionPowerNotify_) UnregisterPowerSettingNotification(sessionPowerNotify_);
+    if (powerSourceNotify_) UnregisterPowerSettingNotification(powerSourceNotify_);
+    if (powerSavingNotify_) UnregisterPowerSettingNotification(powerSavingNotify_);
     if (controller_) { WTSUnRegisterSessionNotification(controller_); DestroyWindow(controller_); }
     if (icon_) DestroyIcon(icon_);
 }
@@ -201,6 +204,9 @@ int App::Run() {
     if (!options_.smoke && !options_.testSession) AddTray();
     WTSRegisterSessionNotification(controller_, NOTIFY_FOR_THIS_SESSION);
     sessionPowerNotify_ = RegisterPowerSettingNotification(controller_, &GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+    powerSourceNotify_ = RegisterPowerSettingNotification(controller_, &GUID_ACDC_POWER_SOURCE, DEVICE_NOTIFY_WINDOW_HANDLE);
+    powerSavingNotify_ = RegisterPowerSettingNotification(controller_, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+    if (!options_.smoke && !options_.testSession) SyncPowerStatus();
     if (options_.smoke) {
         smoke_ = std::make_unique<SmokeTest>(*this, options_.reportDirectory);
         SetTimer(controller_, TestTimer, 200, nullptr);
@@ -210,6 +216,7 @@ int App::Run() {
         if (!options_.background && !options_.tray) ShowLibrary();
     }
     UpdatePolicyTimer();
+    UpdateSlideshowTimer();
     MSG message{};
     int result{};
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
@@ -256,13 +263,13 @@ std::wstring App::Status() const {
     if (!wallpaper_ && !lastError_.empty()) return lastError_;
     if (!wallpaper_) return L"尚未应用壁纸";
     if (!player_->IsReady()) return L"正在加载壁纸…";
-    if (player_->IsImage() && currentReason_ == PauseReason::None)
-        return L"正在显示 · " + std::to_wstring(player_->Width()) + L" × " + std::to_wstring(player_->Height());
     switch (currentReason_) {
     case PauseReason::Manual: return L"已手动暂停";
     case PauseReason::Locked: return L"已暂停 · Windows 已锁定";
     case PauseReason::DisplayOff: return L"已暂停 · 显示器已关闭";
     case PauseReason::Suspended: return L"已暂停 · 系统正在休眠";
+    case PauseReason::EnergySaver: return L"已自动暂停 · 系统处于省电模式";
+    case PauseReason::OnBattery: return L"已自动暂停 · 正在使用电池";
     case PauseReason::Fullscreen: return L"已自动暂停 · 主屏有全屏应用";
     case PauseReason::WindowCovered: return L"已自动暂停 · 主屏被窗口覆盖";
     default: {
@@ -298,8 +305,8 @@ void App::BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& res
         }
     }
     for (const auto& folder : settings.folders) {
-        FolderSourceStatus status{folder, false, 0, 0};
-        if (IsDirectory(folder) && !IsReparsePoint(folder)) {
+        FolderSourceStatus status{folder, false, 0};
+        if (IsDirectory(folder) && !IsLinkReparsePoint(folder)) {
             status.available = true;
             std::vector<fs::path> found;
             std::error_code ec;
@@ -310,11 +317,11 @@ void App::BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& res
                 std::error_code itemEc;
                 const bool isDir = entry.is_directory(itemEc);
                 if (!itemEc && isDir) {
-                    if (entry.is_symlink(itemEc) || IsReparsePoint(entry.path()))
+                    if (entry.is_symlink(itemEc) || IsLinkReparsePoint(entry.path()))
                         it.disable_recursion_pending();
                 } else if (!itemEc && entry.is_regular_file(itemEc)) {
                     const auto& candidate = entry.path();
-                    if (IsImage(candidate) || IsVideo(candidate)) {
+                    if (IsVideo(candidate)) {
                         try {
                             found.push_back(NormalizeWallpaperPath(candidate));
                         } catch (const Failure&) {}
@@ -331,8 +338,7 @@ void App::BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& res
             });
             for (const auto& file : found) {
                 if (contains(settings.excluded, file)) continue;
-                if (IsImage(file)) ++status.imageCount;
-                else ++status.videoCount;
+                ++status.videoCount;
                 if (!contains(resolved, file)) {
                     if (resolved.size() < MaxVideos) resolved.push_back(file);
                     else ++libraryTruncated;
@@ -390,7 +396,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
     updatedFolders.reserve(next.folders.size());
     for (const auto& folder : next.folders) {
         fs::path target = folder;
-        if (!IsDirectory(folder) || IsReparsePoint(folder)) {
+        if (!IsDirectory(folder) || IsLinkReparsePoint(folder)) {
             const auto id = next.IdentityFor(folder, true);
             if (id.valid) {
                 const auto resolved = ResolveFileByIdentity(id, true, folder);
@@ -465,7 +471,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
         fs::path resolved;
         if (id.valid) {
             const auto candidate = ResolveFileByIdentity(id, false, file);
-            if (!candidate.empty() && !SameVideoPath(candidate, file) && IsImage(file) == IsImage(candidate))
+            if (!candidate.empty() && !SameVideoPath(candidate, file))
                 resolved = candidate;
         }
         if (resolved.empty()) {
@@ -509,7 +515,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
         const auto id = next.IdentityFor(oldPath, false);
         if (!id.valid) continue;
         const auto resolved = ResolveFileByIdentity(id, false, oldPath);
-        if (resolved.empty() || SameVideoPath(resolved, oldPath) || IsImage(oldPath) != IsImage(resolved))
+        if (resolved.empty() || SameVideoPath(resolved, oldPath))
             continue;
         // Folder wallpapers moved outside all added folders do NOT follow.
         if (!isUnderAnyFolder(resolved)) continue;
@@ -564,7 +570,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
     // Skip repeated CreateFileW/FileIdInfo probes when a valid File ID is already cached for an existing path.
     const auto captureIdIfMissing = [&](const fs::path& path, bool directory) {
         if (path.empty()) return;
-        if (directory ? (!IsDirectory(path) || IsReparsePoint(path)) : !IsFile(path)) return;
+        if (directory ? (!IsDirectory(path) || IsLinkReparsePoint(path)) : !IsFile(path)) return;
         if (next.IdentityFor(path, directory).valid) return;
         if (const auto id = ReadFileIdentity(path, directory); id.valid && next.SetIdentity(path, directory, id))
             changed = true;
@@ -615,13 +621,6 @@ void App::ApplyReconcileResult(LibraryScanResult&& result, bool persistChanges, 
         failedVideo_ = std::move(result.failedVideo);
     }
 
-    // Keep live static image player's cached path in sync after an in-place rename.
-    const auto& currentPlayback = PlaybackPath();
-    if (!currentPlayback.empty() && player_ && player_->IsImage())
-        player_->UpdateImagePath(currentPlayback);
-    if (HasRetainedWallpaper() && retained_.player && retained_.player->IsImage() && !settings_.active.empty())
-        retained_.player->UpdateImagePath(settings_.active);
-
     const bool activeMissing = !previousActive.empty() && settings_.active.empty();
     const bool pendingMissing = !previousPending.empty() && !InLibrary(pendingVideo_);
     if (activeMissing) DiscardRetainedWallpaper();
@@ -630,7 +629,7 @@ void App::ApplyReconcileResult(LibraryScanResult&& result, bool persistChanges, 
         const bool restored = RestoreRetainedWallpaper();
         if (restored) {
             const auto prefs = settings_.PreferencesFor(settings_.active);
-            if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+            if (player_->HasAudioPipeline() != prefs.AudioEnabled())
                 ReloadAudioMode();
             RefreshPolicy();
         } else {
@@ -752,7 +751,7 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
     for (const auto& folderPath : folders) {
         fs::path normalized;
         try { normalized = NormalizeFolderPath(folderPath); } catch (const Failure&) { ++result.invalid; continue; }
-        if (!IsDirectory(normalized)) { ++result.unavailable; continue; }
+        if (!IsDirectory(normalized) || IsLinkReparsePoint(normalized)) { ++result.unavailable; continue; }
         if (contains(next.folders, normalized)) { ++result.duplicate; continue; }
         if (next.folders.size() >= MaxFolders) { ++result.full; continue; }
         next.folders.push_back(normalized);
@@ -778,7 +777,7 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
 void App::RelocateFolder(const fs::path& oldFolder, const fs::path& newFolder) {
     const auto original = NormalizeFolderPath(oldFolder);
     const auto replacement = NormalizeFolderPath(newFolder);
-    if (!IsDirectory(replacement) || IsReparsePoint(replacement))
+    if (!IsDirectory(replacement) || IsLinkReparsePoint(replacement))
         throw Failure(L"选定的文件夹不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
     auto next = settings_;
     const auto found = std::find_if(next.folders.begin(), next.folders.end(),
@@ -919,7 +918,7 @@ void App::RemoveFolder(const fs::path& folder) {
         pendingVideo_.clear();
         if (restored) {
             const auto prefs = settings_.PreferencesFor(settings_.active);
-            if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+            if (player_->HasAudioPipeline() != prefs.AudioEnabled())
                 ReloadAudioMode();
             RefreshPolicy();
         } else {
@@ -950,7 +949,7 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
         pendingVideo_.clear();
         audioReloading_ = false;
         const auto prefs = settings_.PreferencesFor(settings_.active);
-        if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+        if (player_->HasAudioPipeline() != prefs.AudioEnabled())
             ReloadAudioMode();
         RefreshPolicy();
         UpdateUi();
@@ -994,8 +993,7 @@ void App::OpenWallpaper(double startTime) {
 }
 void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
     const auto& path = PlaybackPath();
-    const DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT |
-        (IsImage(path) ? 0UL : WS_EX_NOREDIRECTIONBITMAP);
+    constexpr DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
     wallpaper_ = CreateWindowExW(style,
         WallpaperClass, L"WinWallpaper · 桌面壁纸", WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
         target.bounds.left, target.bounds.top, target.bounds.right - target.bounds.left, target.bounds.bottom - target.bounds.top,
@@ -1006,7 +1004,7 @@ void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
         generation_ = ++lastGeneration_;
         const auto preferences = settings_.PreferencesFor(path);
         const bool wantMute = !preferences.AudioEnabled();
-        if (settings_.muteOnOtherAudio && !IsImage(path) && preferences.AudioEnabled()) {
+        if (settings_.muteOnOtherAudio && preferences.AudioEnabled()) {
             otherAudioMuted_ = QueryOtherAudioActive(true);
         } else {
             otherAudioMuted_ = false;
@@ -1016,22 +1014,14 @@ void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
         player_->Open(wallpaper_, controller_, generation_, path, wantMute, preferences.fit,
             preferences.volume, tempMute, startTime, preferences.speed);
         player_->SetPaused(currentReason_ != PauseReason::None);
-        if (player_->IsImage()) {
-            if (player_->IsReady()) {
-                UpdateWindow(wallpaper_);
-                CommitWallpaper();
-            } else if (!pendingVideo_.empty()) {
-                playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
-                UpdatePolicyTimer();
-            }
-        } else if (!pendingVideo_.empty() || audioReloading_) {
+        if (!pendingVideo_.empty() || audioReloading_) {
             playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
             UpdatePolicyTimer();
         }
     } catch (...) { CloseLoadedWallpaper(); throw; }
 }
 void App::ReloadAudioMode() {
-    if (!wallpaper_ || player_->IsImage() || autoUnloaded_) return;
+    if (!wallpaper_ || autoUnloaded_) return;
     const auto& path = PlaybackPath();
     if (path.empty() || !IsFile(path)) return;
     const auto prefs = settings_.PreferencesFor(path);
@@ -1093,41 +1083,34 @@ bool App::RestoreRetainedWallpaper() {
 }
 void App::CommitWallpaper() {
     if (pendingVideo_.empty() && !audioReloading_) return;
-    if (!pendingVideo_.empty()) {
+    const bool committedNewWallpaper = !pendingVideo_.empty();
+    if (committedNewWallpaper) {
         auto next = settings_;
         next.active = pendingVideo_;
         if (const auto id = ReadFileIdentity(next.active, false); id.valid)
             next.SetIdentity(next.active, false, id);
-        if (IsImage(next.active)) {
-            next.manualPaused = false;
-            policy_.manual = false;
-        }
         next.Save(dataDirectory_);
         settings_ = std::move(next);
         ++libraryMutationSeq_;
         pendingVideo_.clear();
     }
-    if (!IsImage(settings_.active)) {
-        const auto prefs = settings_.PreferencesFor(settings_.active);
-        if (settings_.muteOnOtherAudio && prefs.AudioEnabled() && currentReason_ == PauseReason::None &&
-            wallpaper_ && !autoUnloaded_) {
-            otherAudioMuted_ = QueryOtherAudioActive(true);
-        } else {
-            otherAudioMuted_ = false;
-            lastAudioSessionCheckAt_ = 0;
-        }
-        player_->SetVolume(prefs.volume);
-        player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
-        player_->SetSpeed(prefs.speed);
+    const auto prefs = settings_.PreferencesFor(settings_.active);
+    if (settings_.muteOnOtherAudio && prefs.AudioEnabled() && currentReason_ == PauseReason::None &&
+        wallpaper_ && !autoUnloaded_) {
+        otherAudioMuted_ = QueryOtherAudioActive(true);
     } else {
         otherAudioMuted_ = false;
         lastAudioSessionCheckAt_ = 0;
     }
+    player_->SetVolume(prefs.volume);
+    player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
+    player_->SetSpeed(prefs.speed);
     audioReloading_ = false;
     playbackReadyBy_ = 0;
     DiscardRetainedWallpaper();
     statusDirty_ = true;
     UpdatePolicyTimer();
+    if (committedNewWallpaper) ResetSlideshowSchedule();
 }
 void App::Stop(bool clearActive) {
     stopping_ = true;
@@ -1144,6 +1127,7 @@ void App::Stop(bool clearActive) {
         pendingVideo_.clear(); settings_.active.clear(); failedVideo_.clear(); lastError_.clear(); lastCommandError_.clear();
         settings_.manualPaused = false; policy_.manual = false;
         Save(); UpdateUi();
+        ResetSlideshowSchedule();
     }
     statusDirty_ = true;
     UpdatePolicyTimer();
@@ -1176,15 +1160,18 @@ void App::FailPlayback(const Failure& error) {
 void App::Save() { settings_.Save(dataDirectory_); ++libraryMutationSeq_; }
 bool App::ShouldCheckDesktopCoverage() const {
     const auto& path = PlaybackPath();
-    if (path.empty() || IsImage(path) || !settings_.pauseFullscreen) return false;
+    if (path.empty() || !settings_.pauseFullscreen) return false;
     if (policy_.locked || policy_.displayOff || policy_.suspended) return false;
-    if (policy_.manual && (!settings_.releaseOnCover || autoUnloaded_)) return false;
+    const bool batteryPaused =
+        (settings_.batteryPolicy != BatteryPolicy::Continue && policy_.energySaver) ||
+        (settings_.batteryPolicy == BatteryPolicy::PauseOnBatteryOrSaver && policy_.onBattery);
+    if ((policy_.manual || batteryPaused) && (!settings_.releaseOnCover || autoUnloaded_)) return false;
     return true;
 }
 bool App::ShouldCheckOtherAudio() const {
     if (!settings_.muteOnOtherAudio) return false;
     const auto& path = PlaybackPath();
-    if (path.empty() || IsImage(path) || !wallpaper_ || autoUnloaded_) return false;
+    if (path.empty() || !wallpaper_ || autoUnloaded_) return false;
     if (currentReason_ != PauseReason::None) return false;
     return settings_.PreferencesFor(path).AudioEnabled();
 }
@@ -1242,25 +1229,149 @@ void App::UpdatePolicyTimer() {
         policyTimerActive_ = false;
     }
 }
+void App::SyncPowerStatus() {
+    SYSTEM_POWER_STATUS status{};
+    if (!GetSystemPowerStatus(&status)) return;
+    policy_.onBattery = status.ACLineStatus == 0;
+    policy_.energySaver = status.SystemStatusFlag != 0;
+}
+std::vector<fs::path> App::EligibleSlideshowWallpapers() const {
+    std::vector<fs::path> result;
+    result.reserve(resolvedVideos_.size());
+    for (const auto& path : resolvedVideos_) {
+        if (!IsFile(path)) continue;
+        result.push_back(path);
+    }
+    return result;
+}
+fs::path App::PickNextSlideshowWallpaper(bool recordHistory) {
+    const auto eligible = EligibleSlideshowWallpapers();
+    if (eligible.empty()) return {};
+    const auto& current = PlaybackPath();
+    if (eligible.size() == 1)
+        return !current.empty() && SameVideoPath(eligible.front(), current) ? fs::path{} : eligible.front();
+    if (settings_.slideshowMode == SlideshowMode::Sequential) {
+        const auto found = std::find_if(eligible.begin(), eligible.end(),
+            [&](const fs::path& entry) { return !current.empty() && SameVideoPath(entry, current); });
+        if (found == eligible.end()) return eligible.front();
+        const size_t nextIndex = (static_cast<size_t>(found - eligible.begin()) + 1) % eligible.size();
+        return eligible[nextIndex];
+    }
+    const auto inEligible = [&](const fs::path& path) {
+        return std::any_of(eligible.begin(), eligible.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+    };
+    std::erase_if(slideshowPlayed_, [&](const fs::path& entry) { return !inEligible(entry); });
+    const auto inPlayed = [&](const fs::path& path) {
+        return std::any_of(slideshowPlayed_.begin(), slideshowPlayed_.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+    };
+    if (recordHistory && !current.empty() && inEligible(current) && !inPlayed(current))
+        slideshowPlayed_.push_back(current);
+    std::vector<fs::path> candidates;
+    candidates.reserve(eligible.size());
+    for (const auto& entry : eligible) {
+        if (!current.empty() && SameVideoPath(entry, current)) continue;
+        if (!inPlayed(entry)) candidates.push_back(entry);
+    }
+    if (candidates.empty()) {
+        if (recordHistory) {
+            slideshowPlayed_.clear();
+            if (!current.empty() && inEligible(current)) slideshowPlayed_.push_back(current);
+        }
+        for (const auto& entry : eligible) {
+            if (!current.empty() && SameVideoPath(entry, current)) continue;
+            candidates.push_back(entry);
+        }
+    }
+    if (candidates.empty()) return {};
+    std::uniform_int_distribution<size_t> dist(0, candidates.size() - 1);
+    const auto chosen = candidates[dist(slideshowRng_)];
+    if (recordHistory && !inPlayed(chosen)) slideshowPlayed_.push_back(chosen);
+    return chosen;
+}
+bool App::CanAutoAdvanceSlideshow() const {
+    if (settings_.slideshowInterval <= 0 || PlaybackPath().empty()) return false;
+    if (!pendingVideo_.empty() || audioReloading_ || autoUnloaded_) return false;
+    if (policy_.manual || policy_.locked || policy_.displayOff || policy_.suspended) return false;
+    if (policy_.fullscreen || policy_.windowCovered) return false;
+    if (currentReason_ == PauseReason::OnBattery || currentReason_ == PauseReason::EnergySaver)
+        return false;
+    return true;
+}
+void App::ResetSlideshowSchedule() {
+    slideshowDeferred_ = false;
+    if (settings_.slideshowInterval <= 0 || PlaybackPath().empty()) {
+        nextSlideshowAt_ = 0;
+    } else {
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG intervalMs = static_cast<ULONGLONG>(settings_.slideshowInterval) * 60'000ULL;
+        nextSlideshowAt_ = now + intervalMs;
+    }
+    UpdateSlideshowTimer();
+}
+void App::UpdateSlideshowTimer() {
+    if (!controller_) return;
+    if (options_.smoke || options_.testSession || settings_.slideshowInterval <= 0 || PlaybackPath().empty()) {
+        if (slideshowTimerActive_) {
+            KillTimer(controller_, SlideshowTimer);
+            slideshowTimerActive_ = false;
+        }
+        nextSlideshowAt_ = 0;
+        armedSlideshowAt_ = 0;
+        slideshowDeferred_ = false;
+        return;
+    }
+    if (slideshowDeferred_) {
+        if (slideshowTimerActive_) {
+            KillTimer(controller_, SlideshowTimer);
+            slideshowTimerActive_ = false;
+            armedSlideshowAt_ = 0;
+        }
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (nextSlideshowAt_ == 0) {
+        const ULONGLONG intervalMs = static_cast<ULONGLONG>(settings_.slideshowInterval) * 60'000ULL;
+        nextSlideshowAt_ = now + intervalMs;
+    }
+    if (slideshowTimerActive_ && armedSlideshowAt_ == nextSlideshowAt_) return;
+    const ULONGLONG remaining = nextSlideshowAt_ > now ? nextSlideshowAt_ - now : 1000ULL;
+    const UINT delay = static_cast<UINT>(std::min<ULONGLONG>(remaining, static_cast<ULONGLONG>(USER_TIMER_MAXIMUM)));
+    slideshowTimerActive_ = SetCoalescableTimer(controller_, SlideshowTimer, delay, nullptr, 5000) != 0 ||
+        SetTimer(controller_, SlideshowTimer, delay, nullptr) != 0;
+    armedSlideshowAt_ = slideshowTimerActive_ ? nextSlideshowAt_ : 0;
+}
+bool App::AdvanceSlideshow(bool manualTrigger) {
+    const auto next = PickNextSlideshowWallpaper(true);
+    if (next.empty()) {
+        if (manualTrigger)
+            throw Failure(L"当前轮播范围内没有可切换的其他壁纸。", E_INVALIDARG);
+        ResetSlideshowSchedule();
+        return false;
+    }
+    ResetSlideshowSchedule();
+    return Apply(next);
+}
 void App::RefreshPolicy(bool checkAudioNow) {
     policy_.pauseFullscreen = settings_.pauseFullscreen;
+    policy_.batteryPolicy = settings_.batteryPolicy;
     const auto& path = PlaybackPath();
-    const bool staticWallpaper = !path.empty() && IsImage(path);
     const bool checkCoverage = ShouldCheckDesktopCoverage();
     if (!checkCoverage) lastCoveringWindow_ = nullptr;
     const auto coverage = checkCoverage
         ? GetDesktopCoverage(GetCurrentProcessId(), &lastCoveringWindow_) : DesktopCoverage::None;
     policy_.fullscreen = coverage == DesktopCoverage::Fullscreen;
     policy_.windowCovered = coverage == DesktopCoverage::WorkArea;
-    const auto reason = staticWallpaper ? PauseReason::None : EvaluatePolicy(policy_);
+    const auto reason = EvaluatePolicy(policy_);
     const bool changed = reason != currentReason_;
     currentReason_ = reason;
-    if (!staticWallpaper && settings_.releaseOnCover && settings_.pauseFullscreen &&
+    if (settings_.releaseOnCover && settings_.pauseFullscreen &&
         (policy_.fullscreen || policy_.windowCovered) && !path.empty()) {
         if (!autoUnloaded_) {
             const bool restoringAtSignIn = desktopRecovery_ == DesktopRecovery::SignIn;
             double savedPos = 0.0;
-            if (wallpaper_ && player_ && !player_->IsImage() && player_->IsReady()) {
+            if (wallpaper_ && player_ && player_->IsReady()) {
                 const double currentPos = player_->Time();
                 if (std::isfinite(currentPos) && currentPos > 0.05) savedPos = currentPos;
             }
@@ -1291,7 +1402,7 @@ void App::RefreshPolicy(bool checkAudioNow) {
     const bool duckAudio = checkOtherAudio ? QueryOtherAudioActive(checkAudioNow) : false;
     if (duckAudio != otherAudioMuted_) {
         otherAudioMuted_ = duckAudio;
-        if (wallpaper_ && player_ && !player_->IsImage() && player_->HasAudioPipeline()) {
+        if (wallpaper_ && player_ && player_->HasAudioPipeline()) {
             const auto prefs = settings_.PreferencesFor(path);
             const bool mutedWhileLoading = HasRetainedWallpaper() && !pendingVideo_.empty();
             try { player_->SetMuted(mutedWhileLoading || !prefs.AudioEnabled() || otherAudioMuted_); } catch (...) {}
@@ -1300,6 +1411,12 @@ void App::RefreshPolicy(bool checkAudioNow) {
     }
     if (changed) UpdateUi();
     UpdatePolicyTimer();
+    if (slideshowDeferred_ && CanAutoAdvanceSlideshow()) {
+        slideshowDeferred_ = false;
+        try { AdvanceSlideshow(false); } catch (const Failure&) {}
+    } else {
+        UpdateSlideshowTimer();
+    }
 }
 void App::ShowFailure(const Failure& error, bool notify, const fs::path& video) {
     failedVideo_ = video;
@@ -1319,11 +1436,10 @@ void App::HandleFailure(const Failure& error, bool command) {
 void App::Command(UINT id) {
     switch (id) {
     case IdPause:
-        if (IsImage(PlaybackPath())) break;
         policy_.manual = !policy_.manual; settings_.manualPaused = policy_.manual; RefreshPolicy(); Save(); UpdateUi(); break;
     case IdMute: {
         const auto& current = PlaybackPath();
-        if (current.empty() || IsImage(current)) break;
+        if (current.empty()) break;
         auto prefs = settings_.PreferencesFor(current);
         if (!prefs.AudioEnabled()) {
             prefs.mute = false;
@@ -1341,6 +1457,9 @@ void App::Command(UINT id) {
         if (!current.empty() && IsFile(current)) RevealInExplorerNative(current);
         break;
     }
+    case IdNext:
+        AdvanceSlideshow(true);
+        break;
     case IdStop: Stop(); break;
     case IdLibrary: ShowLibrary(); break;
     case IdExit:
@@ -1361,7 +1480,7 @@ void App::AddTray() {
 void App::UpdateTray() {
     if (!tray_.hWnd) return;
     const auto stateText = autoUnloaded_ ? L"资源已释放" :
-        wallpaper_ ? currentReason_ == PauseReason::None ? (player_->IsImage() ? L"正在显示" : L"正在播放") : L"已暂停" : L"未运行";
+        wallpaper_ ? currentReason_ == PauseReason::None ? L"正在播放" : L"已暂停" : L"未运行";
     const auto& current = PlaybackPath();
     auto text = std::wstring(AppName) + L" · " + stateText;
     if (!current.empty()) text += L" · " + current.stem().wstring();
@@ -1381,19 +1500,19 @@ void App::TrayMenu() {
     const auto& current = PlaybackPath();
     if (!current.empty()) {
         const auto brief = autoUnloaded_ ? L"资源已释放" :
-            currentReason_ == PauseReason::None ? (IsImage(current) ? L"正在显示" : L"正在播放") : L"已暂停";
+            currentReason_ == PauseReason::None ? L"正在播放" : L"已暂停";
         const auto header = TruncateText(current.stem().wstring(), 32) + L" · " + brief;
         AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, header.c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING, IdLibrary, L"打开 WinWallpaper");
-    if (!IsImage(current)) {
-        AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdPause, policy_.manual ? L"恢复播放" : L"暂停播放");
-        if (!current.empty()) {
-            const auto prefs = settings_.PreferencesFor(current);
-            const UINT muteFlags = MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED) | (!prefs.AudioEnabled() ? MF_CHECKED : 0);
-            AppendMenuW(menu, muteFlags, IdMute, L"静音播放");
-        }
+    const bool canNext = !PickNextSlideshowWallpaper(false).empty();
+    AppendMenuW(menu, MF_STRING | (canNext ? 0 : MF_GRAYED), IdNext, L"下一张壁纸");
+    AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdPause, policy_.manual ? L"恢复播放" : L"暂停播放");
+    if (!current.empty()) {
+        const auto prefs = settings_.PreferencesFor(current);
+        const UINT muteFlags = MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED) | (!prefs.AudioEnabled() ? MF_CHECKED : 0);
+        AppendMenuW(menu, muteFlags, IdMute, L"静音播放");
     }
     if (!current.empty())
         AppendMenuW(menu, MF_STRING | (IsFile(current) ? 0 : MF_GRAYED), IdReveal, L"打开当前壁纸所在位置");
@@ -1478,10 +1597,24 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     }
     case WM_TIMER:
         if (wparam == TestTimer && smoke_) { try { smoke_->Tick(); } catch (const Failure& error) { smoke_->Fail(error); } }
+        if (wparam == SlideshowTimer) {
+            KillTimer(controller_, SlideshowTimer);
+            slideshowTimerActive_ = false;
+            armedSlideshowAt_ = 0;
+            if (settings_.slideshowInterval > 0 && !PlaybackPath().empty()) {
+                if (CanAutoAdvanceSlideshow()) {
+                    slideshowDeferred_ = false;
+                    try { AdvanceSlideshow(false); } catch (const Failure&) {}
+                } else {
+                    slideshowDeferred_ = true;
+                }
+            }
+            return 0;
+        }
         if (wparam == PolicyTimer) {
             RefreshPolicy();
             if ((!pendingVideo_.empty() || audioReloading_) && wallpaper_ && player_->IsReady() &&
-                !player_->IsImage() && player_->HasPlaybackValidated() &&
+                player_->HasPlaybackValidated() &&
                 (player_->HasVideoFrame() || player_->Time() > 0.05 || (player_->IsPaused() && player_->HasFirstFrameShown()))) {
                 try {
                     CommitWallpaper();
@@ -1520,20 +1653,6 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         } else UpdateUi();
         return 0;
     }
-    case MsgImageReady: {
-        if (wparam != generation_) return 0;
-        try {
-            player_->FinishImageDecode();
-            if (failedVideo_.empty()) lastError_.clear();
-            if (wallpaper_) { InvalidateRect(wallpaper_, nullptr, FALSE); UpdateWindow(wallpaper_); }
-            CommitWallpaper();
-            RefreshPolicy();
-            UpdateUi();
-        } catch (const Failure& decodeError) {
-            FailPlayback(decodeError);
-        }
-        return 0;
-    }
     case MsgRescanReady:
         CompleteAsyncRescan();
         return 0;
@@ -1556,6 +1675,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     case MsgShow: ShowLibrary(); return 0;
     case MsgPause: if (!policy_.manual) Command(IdPause); return 0;
     case MsgResume: if (policy_.manual) Command(IdPause); return 0;
+    case MsgNext: if (!PickNextSlideshowWallpaper(false).empty()) Command(IdNext); return 0;
     case MsgQuit: Command(IdExit); return 0;
     case WM_COMMAND: Command(LOWORD(wparam)); return 0;
     case WM_WTSSESSION_CHANGE:
@@ -1565,17 +1685,28 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
     case WM_POWERBROADCAST:
         if (wparam == PBT_POWERSETTINGCHANGE) {
             const auto* setting = reinterpret_cast<POWERBROADCAST_SETTING*>(lparam);
-            if (setting && setting->DataLength >= sizeof(DWORD) && setting->PowerSetting == GUID_SESSION_DISPLAY_STATUS) {
-                DWORD state{}; memcpy(&state, setting->Data, sizeof(state)); policy_.displayOff = state == 0;
+            if (setting && setting->DataLength >= sizeof(DWORD)) {
+                DWORD state{};
+                memcpy(&state, setting->Data, sizeof(state));
+                if (setting->PowerSetting == GUID_SESSION_DISPLAY_STATUS) policy_.displayOff = state == 0;
+                else if (setting->PowerSetting == GUID_ACDC_POWER_SOURCE && !options_.smoke && !options_.testSession)
+                    policy_.onBattery = state != PoAc;
+                else if (setting->PowerSetting == GUID_POWER_SAVING_STATUS && !options_.smoke && !options_.testSession)
+                    policy_.energySaver = state != 0;
             }
+        } else if (wparam == PBT_APMPOWERSTATUSCHANGE) {
+            if (!options_.smoke && !options_.testSession) SyncPowerStatus();
         } else if (wparam == PBT_APMSUSPEND) policy_.suspended = true;
-        else if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) policy_.suspended = false;
+        else if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+            policy_.suspended = false;
+            if (!options_.smoke && !options_.testSession) SyncPowerStatus();
+        }
         RefreshPolicy(); return TRUE;
     case WM_DISPLAYCHANGE:
         if (wallpaper_ || HasRetainedWallpaper()) {
             try {
                 const auto target = FindDesktop();
-                if (wallpaper_ && !player_->IsImage() && !player_->MatchesPrimaryAdapter()) {
+                if (wallpaper_ && !player_->MatchesPrimaryAdapter()) {
                     const double resumePos = player_->IsReady() ? player_->Time() : 0.0;
                     CloseLoadedWallpaper();
                     DiscardRetainedWallpaper();
@@ -1616,19 +1747,6 @@ LRESULT CALLBACK App::WallpaperProc(HWND window, UINT message, WPARAM wparam, LP
     } else if (self && window == self->retained_.window) {
         player = self->retained_.player.get();
         generation = self->retained_.generation;
-    }
-    if (player && player->IsImage()) {
-        if (message == WM_ERASEBKGND) return 1;
-        if (message == WM_SIZE) player->Resize();
-        if (message == WM_PAINT) {
-            PAINTSTRUCT paint{};
-            const auto dc = BeginPaint(window, &paint);
-            RECT bounds{};
-            GetClientRect(window, &bounds);
-            player->PaintImage(dc, bounds, &paint.rcPaint);
-            EndPaint(window, &paint);
-            return 0;
-        }
     }
     if (message == WM_NCHITTEST) return HTTRANSPARENT;
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;

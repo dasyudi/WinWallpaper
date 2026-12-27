@@ -19,7 +19,7 @@ inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";
 // Keep the single-instance mutex name stable across releases so upgrades detect running older cores.
 inline constexpr wchar_t CoreMutexName[] = L"Local\\DynamicWallpaper.0.1";
-inline constexpr wchar_t Version[] = L"0.3.0-beta.3";
+inline constexpr wchar_t Version[] = L"0.4.0-beta.1";
 inline constexpr UINT MsgMedia = WM_APP + 1;
 inline constexpr UINT MsgTray = WM_APP + 2;
 inline constexpr UINT MsgWallpaperLost = WM_APP + 3;
@@ -29,8 +29,8 @@ inline constexpr UINT MsgResume = WM_APP + 6;
 inline constexpr UINT MsgQuit = WM_APP + 7;
 inline constexpr UINT MsgSnapshot = WM_APP + 8;
 inline constexpr UINT MsgCoverageCheck = WM_APP + 9;
-inline constexpr UINT MsgImageReady = WM_APP + 10;
-inline constexpr UINT MsgRescanReady = WM_APP + 11;
+inline constexpr UINT MsgRescanReady = WM_APP + 10;
+inline constexpr UINT MsgNext = WM_APP + 11;
 inline constexpr ULONG_PTR CopyDataTag = 0x514A0002;
 
 inline std::wstring Hex(HRESULT hr) {
@@ -77,13 +77,6 @@ inline bool IsVideo(const fs::path& path) {
     const auto extension = FileExtension(path);
     return extension == L".mp4" || extension == L".m4v" || extension == L".mov" ||
         extension == L".mkv" || extension == L".wmv" || extension == L".avi" || extension == L".webm";
-}
-inline bool IsImage(const fs::path& path) {
-    const auto extension = FileExtension(path);
-    return extension == L".jpg" || extension == L".jpeg" || extension == L".jfif" ||
-        extension == L".png" || extension == L".bmp" || extension == L".gif" ||
-        extension == L".tif" || extension == L".tiff" || extension == L".ico" ||
-        extension == L".webp" || extension == L".heic" || extension == L".heif" || extension == L".avif";
 }
 inline bool IsFile(const fs::path& path) {
     std::error_code ec;
