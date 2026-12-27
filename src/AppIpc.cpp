@@ -56,13 +56,18 @@ void App::PublishStatus() {
     body.append(",\"Invalid\":"); body.append(std::to_string(importResult_.invalid));
     body.append(",\"Full\":"); body.append(std::to_string(importResult_.full));
     body.append(",\"FoldersAdded\":"); body.append(std::to_string(importResult_.foldersAdded));
+    body.append(",\"Truncated\":"); body.append(std::to_string(importResult_.truncated));
     body.append("},\"Running\":"); body.append(wallpaper_ || autoUnloaded_ ? "true" : "false");
     body.append(",\"ResourcesReleased\":"); body.append(autoUnloaded_ ? "true" : "false");
     body.append(",\"ManualPaused\":"); body.append(policy_.manual ? "true" : "false");
     body.append(",\"Muted\":"); body.append(preferences.mute ? "true" : "false");
     body.append(",\"Volume\":"); body.append(std::to_string(std::clamp(preferences.volume, 0, 100)));
+    body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
     body.append(",\"PauseFullscreen\":"); body.append(settings_.pauseFullscreen ? "true" : "false");
     body.append(",\"ReleaseOnCover\":"); body.append(settings_.releaseOnCover ? "true" : "false");
+    body.append(",\"MuteOnOtherAudio\":"); body.append(settings_.muteOnOtherAudio ? "true" : "false");
+    body.append(",\"MutedByOtherAudio\":"); body.append(otherAudioMuted_ ? "true" : "false");
+    body.append(",\"LibraryTruncated\":"); body.append(std::to_string(libraryTruncated_));
     body.append(",\"Startup\":"); body.append(startup != StartupState::Disabled ? "true" : "false");
     body.append(",\"StartupNeedsUpdate\":"); body.append(startup == StartupState::NeedsUpdate ? "true" : "false");
     body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(preferences.fit)));
@@ -78,6 +83,7 @@ void App::PublishStatus() {
         body.append("{\"Muted\":"); body.append(item.mute ? "true" : "false");
         body.append(",\"Volume\":"); body.append(std::to_string(std::clamp(item.volume, 0, 100)));
         body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(item.fit)));
+        body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(item.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
         body.push_back('}');
     }
     body.append("],\"Folders\":[");
@@ -94,6 +100,17 @@ void App::PublishStatus() {
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
         if (i) body.push_back(',');
         AppendJsonString(body, settings_.videos[i].wstring());
+    }
+    body.append("],\"StandaloneFileStates\":[");
+    for (size_t i = 0; i < settings_.videos.size(); ++i) {
+        if (i) body.push_back(',');
+        const bool available = i < standaloneAvailable_.size() ? standaloneAvailable_[i] : IsFile(settings_.videos[i]);
+        body.append(available ? "true" : "false");
+    }
+    body.append("],\"Excluded\":[");
+    for (size_t i = 0; i < settings_.excluded.size(); ++i) {
+        if (i) body.push_back(',');
+        AppendJsonString(body, settings_.excluded[i].wstring());
     }
     body.append("]}");
     const auto statusFile = dataDirectory_ / L"status.json";
@@ -130,8 +147,16 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::RemoveFolder:
         RemoveFolder(argument()); break;
+    case CommandKind::RelocateFolder:
+        RelocateFolder(argument(), command.arguments.at(1)); break;
+    case CommandKind::RestoreExcluded:
+        RestoreExcluded(argument()); break;
+    case CommandKind::RestoreAllExcluded:
+        RestoreAllExcluded(); break;
     case CommandKind::Rescan:
         ReconcileLibrary(true); break;
+    case CommandKind::RescanAsync:
+        StartAsyncRescan(); break;
     case CommandKind::Apply: {
         const auto path = NormalizeWallpaperPath(argument());
         const bool wasInLibrary = InLibrary(path);
@@ -230,7 +255,9 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::VideoMute:
     case CommandKind::VideoVolume:
-    case CommandKind::VideoFit: {
+    case CommandKind::VideoAudio:
+    case CommandKind::VideoFit:
+    case CommandKind::VideoSpeed: {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
@@ -239,6 +266,13 @@ bool App::ReceiveCommand(const std::wstring& text) {
         } else if (command.kind == CommandKind::VideoVolume) {
             if (IsImage(path)) break;
             preferences.volume = std::stoi(command.arguments[1]);
+        } else if (command.kind == CommandKind::VideoAudio) {
+            if (IsImage(path)) break;
+            preferences.mute = command.arguments[1] == L"1";
+            preferences.volume = std::stoi(command.arguments[2]);
+        } else if (command.kind == CommandKind::VideoSpeed) {
+            if (IsImage(path)) break;
+            preferences.speed = std::stoi(command.arguments[1]);
         } else {
             preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         }
@@ -250,6 +284,8 @@ bool App::ReceiveCommand(const std::wstring& text) {
         settings_.pauseFullscreen = argument() != L"0";
         settings_.releaseOnCover = argument() == L"2";
         RefreshPolicy(); Save(); break;
+    case CommandKind::MuteOnOtherAudio:
+        settings_.muteOnOtherAudio = argument() == L"1"; RefreshPolicy(); Save(); break;
     case CommandKind::Startup:
         if (options_.smoke || options_.testSession) throw Failure(L"测试会话不修改系统启动项", E_ACCESSDENIED);
         SetStartupEnabled(argument() == L"1");
@@ -280,6 +316,7 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     // Persist before mutating the live player so save failures never alter playback state.
     next.Save(dataDirectory_);
     settings_ = std::move(next);
+    ++libraryMutationSeq_;
     statusDirty_ = true;
 
     Player* target = nullptr;
@@ -291,14 +328,19 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     if (preferences.fit != previous.fit) {
         target->SetFit(preferences.fit);
     }
+    if (preferences.speed != previous.speed && !target->IsImage()) {
+        target->SetSpeed(preferences.speed);
+    }
     if (preferences.mute != previous.mute || preferences.volume != previous.volume) {
+        if (!preferences.AudioEnabled() && target == player_.get()) otherAudioMuted_ = false;
         if (target == player_.get() && !target->IsImage() && wallpaper_ &&
             target->HasAudioPipeline() != preferences.AudioEnabled()) {
             ReloadAudioMode();
         } else {
             target->SetVolume(preferences.volume);
-            target->SetMuted(mutedWhileLoading || !preferences.AudioEnabled());
+            target->SetMuted(mutedWhileLoading || !preferences.AudioEnabled() || (target == player_.get() && otherAudioMuted_));
         }
+        if (target == player_.get()) RefreshPolicy();
     }
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {

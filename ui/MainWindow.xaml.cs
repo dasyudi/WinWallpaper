@@ -12,16 +12,21 @@ using Windows.System;
 
 namespace Wallpaper.UI;
 
-internal sealed class SourceEntry
+internal sealed record SourceEntry
 {
     public string Path { get; init; } = "";
     public bool IsFolder { get; init; }
     public bool IsAvailable { get; init; }
+    public bool IsExcluded { get; init; }
     public string Glyph => IsFolder ? "\uE8B7" : VideoItem.IsImagePath(Path) ? "\uEB9F" : "\uE714";
-    public string KindLabel => IsFolder ? "文件夹" : VideoItem.IsImagePath(Path) ? "单个图片" : "单个视频";
+    public string KindLabel => IsExcluded ? (VideoItem.IsImagePath(Path) ? "已排除图片" : "已排除视频") :
+        IsFolder ? "文件夹" : VideoItem.IsImagePath(Path) ? "单个图片" : "单个视频";
     public string Detail { get; init; } = "";
     public string OpenButtonText => IsFolder ? "打开" : "打开所在位置";
-    public bool CanOpen => IsAvailable;
+    public string ActionButtonText => IsExcluded ? "恢复" : "移除";
+    public bool CanOpen => IsAvailable && !IsExcluded;
+    public Visibility RelocateVisibility => IsFolder && !IsAvailable && !IsExcluded ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility OpenVisibility => IsExcluded ? Visibility.Collapsed : Visibility.Visible;
 }
 
 public sealed partial class MainWindow : Window
@@ -33,6 +38,7 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<SourceEntry> imageSources = [];
     private readonly ObservableCollection<SourceEntry> videoSources = [];
     private readonly ObservableCollection<SourceEntry> emptyFolderSources = [];
+    private readonly ObservableCollection<SourceEntry> excludedSources = [];
     private static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PendingPollInterval = TimeSpan.FromMilliseconds(100);
     private readonly DispatcherTimer timer = new() { Interval = IdlePollInterval };
@@ -40,10 +46,13 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer importDismissTimer = new();
     private readonly bool isTest;
     private CoreState state = new();
-    private bool updating, refreshing, closing, pausedByMinimize, draggingVolume, coreDisconnected;
-    private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning;
+    private bool updating, refreshing, closing, pausedByMinimize, draggingVolume, volumeCommitInFlight, coreDisconnected;
+    private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
+    private int consecutiveReadFailures;
     private DateTimeOffset lastAutoRescanAt = DateTimeOffset.MinValue;
+    private DateTimeOffset lastVolumeInputAt = DateTimeOffset.MinValue;
     private static readonly TimeSpan AutoRescanCooldown = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan VolumeSyncGrace = TimeSpan.FromMilliseconds(450);
     private string pendingVolumePath = "";
     private int pendingVolumeValue = 100;
     private string errorVideo = "", dismissedErrorMessage = "";
@@ -90,8 +99,9 @@ public sealed partial class MainWindow : Window
         ImageSourcesList.ItemsSource = imageSources;
         VideoSourcesList.ItemsSource = videoSources;
         EmptyFoldersList.ItemsSource = emptyFolderSources;
+        ExcludedWallpapersList.ItemsSource = excludedSources;
         timer.Tick += async (_, _) => await RefreshAsync();
-        volumeCommitTimer.Tick += async (_, _) => { volumeCommitTimer.Stop(); await CommitPendingVolumeAsync(); };
+        volumeCommitTimer.Tick += async (_, _) => { volumeCommitTimer.Stop(); await CommitPendingVolumeAsync(finalCommit: false); };
         importDismissTimer.Tick += (_, _) =>
         {
             importDismissTimer.Stop();
@@ -107,7 +117,7 @@ public sealed partial class MainWindow : Window
                 {
                     initialRescanAttempted = true;
                     lastAutoRescanAt = DateTimeOffset.UtcNow;
-                    try { ApplyState(await core.SendAsync("rescan")); }
+                    try { ApplyState(await core.SendAsync("rescan-async")); }
                     catch (Exception) { /* Keep loaded state if initial rescan fails. */ }
                 }
                 if (!closing && !coreDisconnected) SyncPollingTimer();
@@ -183,22 +193,29 @@ public sealed partial class MainWindow : Window
         lastAutoRescanAt = DateTimeOffset.UtcNow;
         try
         {
-            var next = await core.SendAsync("rescan");
+            var next = await core.SendAsync("rescan-async");
             if (closing) return;
             ApplyState(next);
-            RefreshRecoveredThumbnails();
+            _ = RefreshRecoveredThumbnailsAsync();
         }
         catch (Exception) { /* Background activation refresh is best-effort. */ }
         finally { autoRescanning = false; }
     }
 
-    private void RefreshRecoveredThumbnails()
+    private async Task RefreshRecoveredThumbnailsAsync()
     {
-        foreach (var item in library)
+        var candidates = library.Where(item => item.IsMissing).ToArray();
+        if (candidates.Length == 0) return;
+        try
         {
-            if (item.IsMissing && File.Exists(item.Path))
+            var token = thumbnailLifetime.Token;
+            var recovered = await Task.Run(() =>
+                candidates.Where(item => !token.IsCancellationRequested && File.Exists(item.Path)).ToArray(), token);
+            if (closing) return;
+            foreach (var item in recovered)
                 _ = LoadItemThumbnailAsync(item, force: true);
         }
+        catch (OperationCanceledException) { }
     }
 
     private void UpdateCaptionColors()
@@ -222,6 +239,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var next = await core.ReadAsync();
+            consecutiveReadFailures = 0;
             if (coreDisconnected)
             {
                 coreDisconnected = false;
@@ -240,8 +258,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            coreDisconnected = true;
-            if (error.Message != dismissedErrorMessage)
+            if (++consecutiveReadFailures >= 3 && error.Message != dismissedErrorMessage)
                 ShowError(error.Message, disconnected: true);
         }
         finally { refreshing = false; }
@@ -268,28 +285,39 @@ public sealed partial class MainWindow : Window
             CurrentVolumePanel.Visibility = hasWallpaper && !displayingImage ? Visibility.Visible : Visibility.Collapsed;
             CurrentMuteButton.IsEnabled = next.Running && hasWallpaper && !displayingImage;
             CurrentVolumeSlider.IsEnabled = next.Running && hasWallpaper && !displayingImage;
-            if (!draggingVolume)
+            if (!draggingVolume && !volumeCommitInFlight &&
+                DateTimeOffset.UtcNow - lastVolumeInputAt >= VolumeSyncGrace)
             {
                 var volume = Math.Clamp(next.Volume, 0, 100);
                 CurrentVolumeSlider.Value = volume;
-                UpdateVolumeReadout(next.Muted, volume);
+                UpdateVolumeReadout(next.Muted || next.MutedByOtherAudio, volume);
             }
             CurrentPlaceholder.Glyph = displayingImage ? "\uEB9F" : "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
+            MuteOtherAudioToggle.IsOn = next.MuteOnOtherAudio;
             StartupToggle.IsOn = next.Startup;
             var startupUpdateVisibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
             StartupUpdateButton.Visibility = startupUpdateVisibility;
             StartupUpdatePanel.Visibility = startupUpdateVisibility;
+            if (next.LibraryTruncated > 0)
+            {
+                LibraryTruncatedBanner.Text = $"已达 {CoreClient.MaxVideos} 项上限，另有 {next.LibraryTruncated} 个文件夹壁纸未加载";
+                LibraryTruncatedBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                LibraryTruncatedBanner.Visibility = Visibility.Collapsed;
+            }
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
                 dismissedErrorMessage = "";
                 if (next.Error.Length > 0) ShowCoreError(next);
                 else if (showingCoreError) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
             }
-            var libraryChanged = UpdateLibraryItems(next);
-            if (libraryChanged) UpdateLibraryView();
+            var (libraryChanged, preferencesChanged) = UpdateLibraryItems(next);
+            if (libraryChanged || (preferencesChanged && FilterSelector.SelectedIndex is 3 or 4)) UpdateLibraryView();
             else UpdateApplyButton();
             UpdateSourcesView(next);
             RepairPathsButton.IsEnabled = !repairingPaths &&
@@ -306,9 +334,10 @@ public sealed partial class MainWindow : Window
         SyncPollingTimer();
     }
 
-    private bool UpdateLibraryItems(CoreState next)
+    private (bool LibraryChanged, bool PreferencesChanged) UpdateLibraryItems(CoreState next)
     {
         var changed = false;
+        var prefsChanged = false;
         if (library.Count != next.Videos.Length ||
             !library.Select(item => item.Path).SequenceEqual(next.Videos, StringComparer.OrdinalIgnoreCase))
         {
@@ -320,17 +349,31 @@ public sealed partial class MainWindow : Window
             cachedThumbnails.RemoveAll(item => !activeItems.Contains(item));
             changed = true;
         }
+        Dictionary<string, bool>? standaloneAvailability = null;
+        if (next.StandaloneFiles.Length > 0 && next.StandaloneFileStates.Length == next.StandaloneFiles.Length)
+        {
+            standaloneAvailability = new Dictionary<string, bool>(next.StandaloneFiles.Length, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < next.StandaloneFiles.Length; ++i)
+                standaloneAvailability[next.StandaloneFiles[i]] = next.StandaloneFileStates[i];
+        }
         var settings = next.VideoSettings;
         for (var index = 0; index < library.Count; ++index)
         {
             var item = library[index];
+            var prevMuted = item.Muted;
+            var prevVolume = item.Volume;
+            var prevMissing = item.IsMissing;
             item.SetPreferences(index < settings.Length ? settings[index] : new WallpaperPreferences());
+            if (standaloneAvailability is not null && standaloneAvailability.TryGetValue(item.Path, out var available))
+                item.ApplyKnownAvailability(available);
+            if (prevMuted != item.Muted || prevVolume != item.Volume || prevMissing != item.IsMissing)
+                prefsChanged = true;
             item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
             var isPending = next.PendingVideo.Length > 0 &&
                 string.Equals(item.Path, next.PendingVideo, StringComparison.OrdinalIgnoreCase);
             item.SetPending(isPending, next.ResourcesReleased);
         }
-        return changed;
+        return (changed, prefsChanged);
     }
 
     private void UpdateSourcesView(CoreState next)
@@ -338,6 +381,7 @@ public sealed partial class MainWindow : Window
         var nextImageSources = new List<SourceEntry>();
         var nextVideoSources = new List<SourceEntry>();
         var nextEmptyFolders = new List<SourceEntry>();
+        var nextExcluded = new List<SourceEntry>();
         foreach (var folder in next.Folders)
         {
             if (!folder.Available || (folder.ImageCount == 0 && folder.VideoCount == 0))
@@ -372,27 +416,43 @@ public sealed partial class MainWindow : Window
                 });
             }
         }
-        foreach (var file in next.StandaloneFiles)
+        for (var i = 0; i < next.StandaloneFiles.Length; ++i)
         {
+            var file = next.StandaloneFiles[i];
+            var available = i < next.StandaloneFileStates.Length ? next.StandaloneFileStates[i] : true;
             var entry = new SourceEntry
             {
                 Path = file,
                 IsFolder = false,
-                IsAvailable = File.Exists(file),
-                Detail = File.Exists(file) ? Path.GetExtension(file).TrimStart('.').ToUpperInvariant() : "找不到原文件"
+                IsAvailable = available,
+                Detail = available ? Path.GetExtension(file).TrimStart('.').ToUpperInvariant() : "找不到原文件"
             };
             if (VideoItem.IsImagePath(file)) nextImageSources.Add(entry);
             else nextVideoSources.Add(entry);
         }
+        foreach (var excludedPath in next.Excluded)
+        {
+            nextExcluded.Add(new SourceEntry
+            {
+                Path = excludedPath,
+                IsFolder = false,
+                IsAvailable = false,
+                IsExcluded = true,
+                Detail = Path.GetFileName(excludedPath)
+            });
+        }
         ReplaceCollection(imageSources, nextImageSources);
         ReplaceCollection(videoSources, nextVideoSources);
         ReplaceCollection(emptyFolderSources, nextEmptyFolders);
+        ReplaceCollection(excludedSources, nextExcluded);
         ImageSourceCount.Text = $"{imageSources.Count} 项";
         VideoSourceCount.Text = $"{videoSources.Count} 项";
         ImageSourcesEmptyState.Visibility = imageSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         VideoSourcesEmptyState.Visibility = videoSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyFoldersCard.Visibility = emptyFolderSources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyFolderCount.Text = $"{emptyFolderSources.Count} 项";
+        ExcludedWallpapersCard.Visibility = excludedSources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ExcludedCount.Text = $"{excludedSources.Count} 项";
     }
 
     private static void ReplaceCollection<T>(ObservableCollection<T> target, List<T> source)
@@ -405,6 +465,12 @@ public sealed partial class MainWindow : Window
     private void UpdateLibraryView()
     {
         var query = WallpaperSearch.Text.Trim();
+        var filterIndex = FilterSelector?.SelectedIndex ?? 0;
+        var sortIndex = SortSelector?.SelectedIndex ?? 0;
+        var showImages = filterIndex is 0 or 1 or 4;
+        var showVideos = filterIndex is 0 or 2 or 3 or 4;
+        var filtering = query.Length > 0 || filterIndex != 0;
+
         int totalImages = 0, totalVideos = 0;
         var matchingImages = new List<VideoItem>();
         var matchingVideos = new List<VideoItem>();
@@ -412,17 +478,101 @@ public sealed partial class MainWindow : Window
         {
             if (item.IsImage) ++totalImages;
             else ++totalVideos;
-            if (item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase))
-                (item.IsImage ? matchingImages : matchingVideos).Add(item);
+            if (!item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            if (filterIndex == 1 && !item.IsImage) continue;
+            if (filterIndex == 2 && item.IsImage) continue;
+            if (filterIndex == 3 && (item.IsImage || item.Muted || item.Volume <= 0)) continue;
+            if (filterIndex == 4 && !item.IsMissing) continue;
+            (item.IsImage ? matchingImages : matchingVideos).Add(item);
         }
+        ApplySort(matchingImages, sortIndex);
+        ApplySort(matchingVideos, sortIndex);
+
+        ImagesSection.Visibility = showImages ? Visibility.Visible : Visibility.Collapsed;
+        VideosSection.Visibility = showVideos ? Visibility.Visible : Visibility.Collapsed;
+        if (!showImages) ImagesGrid.SelectedItem = null;
+        if (!showVideos) VideosGrid.SelectedItem = null;
+
         UpdateLibrarySection(ImagesGrid, images, matchingImages, ImagesEmptyState, ImagesRow,
-            query.Length == 0 ? "尚未导入图片" : "没有匹配的图片");
+            !filtering ? "尚未导入图片" : filterIndex == 4 ? "没有缺失的图片" : "没有匹配的图片");
         UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState, VideosRow,
-            query.Length == 0 ? "尚未导入视频" : "没有匹配的视频");
-        ImageCount.Text = query.Length == 0 ? $"{images.Count} 张图片" : $"{images.Count} / {totalImages} 张图片";
-        VideoCount.Text = query.Length == 0 ? $"{videos.Count} 个视频" : $"{videos.Count} / {totalVideos} 个视频";
+            !filtering ? "尚未导入视频" : filterIndex == 3 ? "没有开启声音的视频" : filterIndex == 4 ? "没有缺失的视频" : "没有匹配的视频");
+        ImageCount.Text = !filtering ? $"{images.Count} 张图片" : $"{images.Count} / {totalImages} 张图片";
+        VideoCount.Text = !filtering ? $"{videos.Count} 个视频" : $"{videos.Count} / {totalVideos} 个视频";
         UpdateSectionHeights();
         UpdateApplyButton();
+        if (sortIndex is 2 or 3 || filterIndex == 4)
+            _ = EnsureLibraryMetadataAsync();
+    }
+
+    private static void ApplySort(List<VideoItem> items, int sortIndex)
+    {
+        if (items.Count <= 1 || sortIndex == 0) return;
+        switch (sortIndex)
+        {
+            case 1:
+                items.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName));
+                break;
+            case 2:
+                items.Sort((a, b) =>
+                {
+                    var cmp = Nullable.Compare(b.FileSizeBytes, a.FileSizeBytes);
+                    return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                });
+                break;
+            case 3:
+                items.Sort((a, b) =>
+                {
+                    var cmp = Nullable.Compare(b.LastWriteTimeUtc, a.LastWriteTimeUtc);
+                    return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                });
+                break;
+        }
+    }
+
+    private async Task EnsureLibraryMetadataAsync()
+    {
+        if (metadataScanRunning || closing) return;
+        var pending = library.Where(item => !item.HasFileMetadata).ToArray();
+        if (pending.Length == 0) return;
+        metadataScanRunning = true;
+        try
+        {
+            var token = thumbnailLifetime.Token;
+            var probed = await Task.Run(() =>
+            {
+                var results = new List<(VideoItem Item, bool Exists, long Size, DateTime Modified)>(pending.Length);
+                foreach (var item in pending)
+                {
+                    if (token.IsCancellationRequested) break;
+                    try
+                    {
+                        var info = new FileInfo(item.Path);
+                        if (info.Exists) results.Add((item, true, Math.Max(0L, info.Length), info.LastWriteTimeUtc));
+                        else results.Add((item, false, 0L, default));
+                    }
+                    catch (Exception) { results.Add((item, false, 0L, default)); }
+                }
+                return results;
+            }, token);
+            if (closing || probed.Count == 0) return;
+            foreach (var (item, exists, size, modified) in probed)
+                item.ApplyFileMetadata(exists, size, modified);
+            if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 4)
+                UpdateLibraryView();
+        }
+        catch (OperationCanceledException) { }
+        finally { metadataScanRunning = false; }
+    }
+
+    private void FilterSort_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (closing || ImagesGrid is null || VideosGrid is null) return;
+        var wasUpdating = updating;
+        updating = true;
+        try { UpdateLibraryView(); }
+        finally { updating = wasUpdating; }
+        _ = LoadThumbnailsAsync();
     }
 
     private void LibrarySectionsGrid_SizeChanged(object sender, SizeChangedEventArgs args)
@@ -432,8 +582,22 @@ public sealed partial class MainWindow : Window
 
     private void UpdateSectionHeights()
     {
-        var hasImages = images.Count > 0;
-        var hasVideos = videos.Count > 0;
+        var showImages = ImagesSection.Visibility == Visibility.Visible;
+        var showVideos = VideosSection.Visibility == Visibility.Visible;
+        var hasImages = showImages && images.Count > 0;
+        var hasVideos = showVideos && videos.Count > 0;
+        if (!showImages)
+        {
+            ImagesRow.Height = GridLength.Auto;
+            VideosRow.Height = new GridLength(1, GridUnitType.Star);
+            return;
+        }
+        if (!showVideos)
+        {
+            ImagesRow.Height = new GridLength(1, GridUnitType.Star);
+            VideosRow.Height = GridLength.Auto;
+            return;
+        }
         if (!hasImages || !hasVideos)
         {
             ImagesRow.Height = hasImages ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
@@ -746,7 +910,7 @@ public sealed partial class MainWindow : Window
             var refreshed = await core.SendAsync("rescan");
             if (closing) return;
             ApplyState(refreshed);
-            RefreshRecoveredThumbnails();
+            _ = RefreshRecoveredThumbnailsAsync();
         }
         catch (CoreCommandException error)
         {
@@ -899,7 +1063,7 @@ public sealed partial class MainWindow : Window
             await SendAsync("rescan");
             if (!closing)
             {
-                RefreshRecoveredThumbnails();
+                _ = RefreshRecoveredThumbnailsAsync();
                 var added = state.Videos.Count(path => !beforeVideos.Contains(path));
                 var removed = beforeVideos.Count(path => !state.Videos.Contains(path, StringComparer.OrdinalIgnoreCase));
                 var foldersChanged = state.Folders.Any(folder => !beforeFolders.Contains(folder.Path));
@@ -907,7 +1071,10 @@ public sealed partial class MainWindow : Window
                     added > 0 ? $"已重新扫描，新增 {added} 个壁纸" :
                     removed > 0 || foldersChanged ? "已重新扫描，已同步最新壁纸路径" :
                     "已重新扫描壁纸来源";
-                ShowImportMessage(title, "", InfoBarSeverity.Success, autoClose: true);
+                var note = state.LibraryTruncated > 0
+                    ? $"已达 {CoreClient.MaxVideos} 项上限，另有 {state.LibraryTruncated} 个文件夹壁纸未加载。" : "";
+                ShowImportMessage(title, note, state.LibraryTruncated > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,
+                    autoClose: state.LibraryTruncated == 0);
             }
         }
         finally { if (!closing) RescanSourcesButton.IsEnabled = true; }
@@ -918,12 +1085,52 @@ public sealed partial class MainWindow : Window
         if (sender is Button { Tag: string path }) ShellHelpers.RevealInExplorer(path);
     }
 
-    private async void RemoveSource_Click(object sender, RoutedEventArgs args)
+    private async void RelocateFolderSource_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { Tag: string oldFolder }) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (closing || folder is null) return;
+            if (string.IsNullOrEmpty(folder.Path))
+            {
+                ShowError("请选择一个可访问的文件夹。");
+                return;
+            }
+            await SendAsync("relocate-folder", oldFolder, folder.Path);
+            if (!closing && state.Error.Length == 0)
+            {
+                _ = RefreshRecoveredThumbnailsAsync();
+                ShowImportMessage("已重新定位壁纸文件夹", folder.Path, InfoBarSeverity.Success, autoClose: true);
+            }
+        }
+        catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private async void SourceAction_Click(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { Tag: SourceEntry entry }) return;
-        if (entry.IsFolder) await SendAsync("remove-folder", entry.Path);
+        if (entry.IsExcluded)
+        {
+            await SendAsync("restore-excluded", entry.Path);
+            if (!closing && state.Error.Length == 0)
+                ShowImportMessage("已恢复被排除的壁纸", Path.GetFileName(entry.Path), InfoBarSeverity.Success, autoClose: true);
+        }
+        else if (entry.IsFolder) await SendAsync("remove-folder", entry.Path);
         else if (FindItem(entry.Path) is { } item) await RemoveWallpaperAsync(item);
         else await SendAsync("remove", entry.Path);
+    }
+
+    private async void RestoreAllExcluded_Click(object sender, RoutedEventArgs args)
+    {
+        var count = state.Excluded.Length;
+        if (count == 0) return;
+        await SendAsync("restore-all-excluded");
+        if (!closing && state.Error.Length == 0)
+            ShowImportMessage($"已恢复全部 {count} 个被排除壁纸", "", InfoBarSeverity.Success, autoClose: true);
     }
 
     private void Window_DragOver(object sender, DragEventArgs args)
@@ -1012,12 +1219,15 @@ public sealed partial class MainWindow : Window
             AddReason("路径无效", report.Invalid);
             AddReason("已在来源中", report.Duplicate);
             AddReason("文件夹数量已满", report.Full);
+            if (report.Truncated > 0)
+                reasons.Add($"已达 {CoreClient.MaxVideos} 项上限，另有 {report.Truncated} 个未加载");
+            var hasWarning = skipped > 0 || report.Truncated > 0;
             var title = skipped == 0 ? $"已添加 {report.FoldersAdded} 个文件夹，识别 {report.Added} 个壁纸" :
                 $"已添加 {report.FoldersAdded} 个文件夹（识别 {report.Added} 个壁纸），跳过 {skipped} 个";
             var onSettings = PlaybackPage.Visibility == Visibility.Visible;
             ShowImportMessage(title, string.Join("，", reasons),
-                skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
-                autoClose: skipped == 0 && !onSettings,
+                !hasWarning ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                autoClose: !hasWarning && !onSettings,
                 actionText: onSettings && addedPaths.Length > 0 ? "查看壁纸" : null,
                 action: onSettings && addedPaths.Length > 0 ? () => Navigation.SelectedItem = Navigation.MenuItems[0] : null);
             if (!onSettings && addedPaths.Length > 0) ScrollToWallpaper(addedPaths[0]);
@@ -1031,7 +1241,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var before = state.Videos.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int totalAdded = 0, totalFoldersAdded = 0, totalDuplicate = 0, totalUnavailable = 0, totalInvalid = 0, totalFull = 0;
+            int totalAdded = 0, totalFoldersAdded = 0, totalDuplicate = 0, totalUnavailable = 0, totalInvalid = 0, totalFull = 0, totalTruncated = 0;
             if (selection.FolderPaths.Length > 0)
             {
                 var next = await core.SendAsync("add-folders", selection.FolderPaths);
@@ -1042,6 +1252,7 @@ public sealed partial class MainWindow : Window
                 totalUnavailable += next.Import.Unavailable;
                 totalInvalid += next.Import.Invalid;
                 totalFull += next.Import.Full;
+                totalTruncated = Math.Max(totalTruncated, next.Import.Truncated);
             }
             if (selection.Paths.Length > 0)
             {
@@ -1068,6 +1279,9 @@ public sealed partial class MainWindow : Window
             AddReason("已在壁纸库中", totalDuplicate);
             AddReason("已达上限", totalFull);
             AddReason("超过单批上限", selection.OverLimit);
+            if (totalTruncated > 0)
+                reasons.Add($"已达 {CoreClient.MaxVideos} 项上限，另有 {totalTruncated} 个未加载");
+            var hasWarning = skipped > 0 || totalTruncated > 0;
             string title;
             if (totalFoldersAdded > 0)
                 title = skipped == 0 ? $"已添加 {totalFoldersAdded} 个文件夹，导入 {totalAdded} 个壁纸" :
@@ -1076,8 +1290,8 @@ public sealed partial class MainWindow : Window
                 title = skipped == 0 ? $"已导入 {totalAdded} 个文件" : $"已导入 {totalAdded} 个，跳过 {skipped} 个";
             var onSettings = PlaybackPage.Visibility == Visibility.Visible;
             ShowImportMessage(title, string.Join("，", reasons),
-                skipped == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
-                autoClose: skipped == 0 && !onSettings,
+                !hasWarning ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                autoClose: !hasWarning && !onSettings,
                 actionText: onSettings && addedPaths.Length > 0 ? "查看壁纸" : null,
                 action: onSettings && addedPaths.Length > 0 ? () => Navigation.SelectedItem = Navigation.MenuItems[0] : null);
             if (!onSettings && addedPaths.Length > 0) ScrollToWallpaper(addedPaths[0]);
@@ -1102,16 +1316,17 @@ public sealed partial class MainWindow : Window
         var savedFit = item.Fit;
         var savedMuted = item.Muted;
         var savedVolume = item.Volume;
+        var savedSpeed = item.Speed;
         var wasActive = string.Equals(state.Active, savedPath, StringComparison.OrdinalIgnoreCase);
         await SendAsync("remove", savedPath);
         if (closing) return;
         var title = wasActive ? $"已移除当前壁纸「{item.Name}」" : $"已从壁纸库移除「{item.Name}」";
         ShowImportMessage(title, "不会删除原文件。", InfoBarSeverity.Informational,
             autoClose: true, seconds: 8, actionText: "撤销",
-            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, wasActive));
+            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, savedSpeed, wasActive));
     }
 
-    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, bool wasActive)
+    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, int speed, bool wasActive)
     {
         try
         {
@@ -1119,8 +1334,10 @@ public sealed partial class MainWindow : Window
             if (fit != 0) ApplyState(await core.SendAsync("video-fit", path, fit.ToString()));
             if (!VideoItem.IsImagePath(path))
             {
-                if (!muted) ApplyState(await core.SendAsync("video-mute", path, "0"));
-                if (volume != 100) ApplyState(await core.SendAsync("video-volume", path, volume.ToString()));
+                if (!muted || volume != 100)
+                    ApplyState(await core.SendAsync("video-audio", path, muted ? "1" : "0", volume.ToString()));
+                if (speed != 100)
+                    ApplyState(await core.SendAsync("video-speed", path, speed.ToString()));
             }
             if (wasActive) ApplyState(await core.SendAsync("apply", path));
         }
@@ -1222,10 +1439,11 @@ public sealed partial class MainWindow : Window
         if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
         volumeCommitTimer.Stop();
         draggingVolume = false;
+        lastVolumeInputAt = DateTimeOffset.MinValue;
         if (state.Muted || state.Volume == 0)
         {
-            if (state.Volume == 0) await SendAsync("video-volume", path, "100");
-            if (state.Muted) await SendAsync("video-mute", path, "0");
+            var nextVolume = state.Volume == 0 ? 100 : state.Volume;
+            await SendAsync("video-audio", path, "0", nextVolume.ToString());
         }
         else
         {
@@ -1239,36 +1457,54 @@ public sealed partial class MainWindow : Window
         if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
         var volume = Math.Clamp((int)Math.Round(args.NewValue), 0, 100);
         draggingVolume = true;
+        lastVolumeInputAt = DateTimeOffset.UtcNow;
         pendingVolumePath = path;
         pendingVolumeValue = volume;
-        UpdateVolumeReadout(volume == 0 ? true : state.Muted, volume);
+        UpdateVolumeReadout(volume == 0, volume);
         volumeCommitTimer.Stop();
         volumeCommitTimer.Start();
     }
     private async void CurrentVolumeSlider_PointerCaptureLost(object sender, PointerRoutedEventArgs args)
     {
         volumeCommitTimer.Stop();
-        await CommitPendingVolumeAsync();
+        await CommitPendingVolumeAsync(finalCommit: true);
     }
     private async void CurrentVolumeSlider_KeyUp(object sender, KeyRoutedEventArgs args)
     {
         volumeCommitTimer.Stop();
-        await CommitPendingVolumeAsync();
+        await CommitPendingVolumeAsync(finalCommit: true);
     }
-    private async Task CommitPendingVolumeAsync()
+    private async Task CommitPendingVolumeAsync(bool finalCommit)
     {
         if (!draggingVolume) return;
-        draggingVolume = false;
         var path = pendingVolumePath;
         var volume = pendingVolumeValue;
-        pendingVolumePath = "";
+        var commitAt = lastVolumeInputAt;
+        if (finalCommit)
+        {
+            draggingVolume = false;
+            pendingVolumePath = "";
+        }
         if (closing || path.Length == 0 || VideoItem.IsImagePath(path)) return;
-        if (volume != state.Volume)
-            await SendAsync("video-volume", path, volume.ToString());
-        if (volume > 0 && state.Muted)
-            await SendAsync("video-mute", path, "0");
+        var targetMuted = volume > 0 ? false : state.Muted;
+        if (volume == state.Volume && targetMuted == state.Muted) return;
+        volumeCommitInFlight = true;
+        try
+        {
+            await SendAsync("video-audio", path, targetMuted ? "1" : "0", volume.ToString());
+        }
+        finally
+        {
+            volumeCommitInFlight = false;
+            if (!finalCommit && lastVolumeInputAt == commitAt)
+            {
+                draggingVolume = false;
+                pendingVolumePath = "";
+            }
+        }
     }
     private async void Coverage_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && CoverageSelector.SelectedIndex >= 0) await SendAsync("coverage", CoverageSelector.SelectedIndex.ToString()); }
+    private async void MuteOtherAudio_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute-other-audio", MuteOtherAudioToggle.IsOn ? "1" : "0"); }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }
     private async void StartupUpdate_Click(object sender, RoutedEventArgs args)
     {

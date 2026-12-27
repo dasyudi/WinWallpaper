@@ -3,12 +3,16 @@
 #include "Protocol.h"
 #include <array>
 namespace qj {
-inline constexpr size_t MaxFileIds = MaxVideos * 2 + MaxFolders + 16;
+inline constexpr size_t MaxFileIds = MaxVideos * 2 + MaxFolders + MaxExcluded + 16;
+inline constexpr int MinPlaybackSpeed = 50;
+inline constexpr int MaxPlaybackSpeed = 200;
+inline constexpr int DefaultPlaybackSpeed = 100;
 enum class FitMode { Fill, Fit, Stretch };
 struct WallpaperPreferences {
     bool mute{true};
     int volume{100};
     FitMode fit{FitMode::Fill};
+    int speed{DefaultPlaybackSpeed};
     bool AudioEnabled() const { return !mute && volume > 0; }
 };
 struct WallpaperOptions {
@@ -38,6 +42,7 @@ struct Settings {
     int volume{100};
     bool pauseFullscreen{true};
     bool releaseOnCover{};
+    bool muteOnOtherAudio{true};
     bool manualPaused{};
     FitMode fit{FitMode::Fill};
     std::vector<WallpaperOptions> wallpaperOptions;

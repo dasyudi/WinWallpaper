@@ -23,17 +23,54 @@ public sealed class VideoItem : INotifyPropertyChanged
     public int Fit { get; private set; }
     public bool Muted { get; private set; } = true;
     public int Volume { get; private set; } = 100;
+    public int Speed { get; private set; } = 100;
     public bool IsMissing { get; private set; }
+    public long? FileSizeBytes { get; private set; }
+    public DateTime? LastWriteTimeUtc { get; private set; }
+    public bool HasFileMetadata => FileSizeBytes.HasValue || IsMissing;
     internal void SetPreferences(WallpaperPreferences preferences)
     {
-        var changed = Fit != preferences.Fit || Muted != preferences.Muted || Volume != preferences.Volume;
+        var changed = Fit != preferences.Fit || Muted != preferences.Muted ||
+            Volume != preferences.Volume || Speed != preferences.Speed;
         Fit = preferences.Fit;
         Muted = preferences.Muted;
         Volume = preferences.Volume;
+        Speed = preferences.Speed;
         if (!changed) return;
         RefreshDetails();
         Changed(nameof(AudioIndicatorVisibility));
         Changed(nameof(AudioIndicatorText));
+    }
+    internal void ApplyFileMetadata(bool exists, long sizeBytes, DateTime lastWriteUtc)
+    {
+        var prevMissing = IsMissing;
+        IsMissing = !exists;
+        if (exists)
+        {
+            FileSizeBytes = sizeBytes;
+            LastWriteTimeUtc = lastWriteUtc;
+            var ext = System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();
+            baseDetails = $"{ext} · {FormatFileSize((ulong)Math.Max(0L, sizeBytes))}";
+        }
+        else
+        {
+            FileSizeBytes = null;
+            LastWriteTimeUtc = null;
+        }
+        if (prevMissing != IsMissing || exists) RefreshDetails();
+    }
+    internal void ApplyKnownAvailability(bool available)
+    {
+        if (available && IsMissing)
+        {
+            IsMissing = false;
+            RefreshDetails();
+        }
+        else if (!available && !IsMissing)
+        {
+            IsMissing = true;
+            RefreshDetails();
+        }
     }
     private ImageSource? thumbnail;
     public ImageSource? Thumbnail { get => thumbnail; private set { thumbnail = value; Changed(nameof(Thumbnail)); } }
@@ -65,6 +102,13 @@ public sealed class VideoItem : INotifyPropertyChanged
         >= 1024UL => $"{bytes / 1024.0:0.#} KB",
         _ => $"{bytes} B"
     };
+    public static string FormatSpeed(int speed)
+    {
+        var clamped = Math.Clamp(speed, CoreClient.MinSpeed, CoreClient.MaxSpeed);
+        var whole = clamped / 100;
+        var frac = clamped % 100;
+        return frac % 10 == 0 ? $"{whole}.{frac / 10}×" : $"{whole}.{frac:00}×";
+    }
     private void RefreshDetails()
     {
         if (IsMissing)
@@ -73,7 +117,8 @@ public sealed class VideoItem : INotifyPropertyChanged
             return;
         }
         var fitLabel = Fit switch { 1 => " · 适应", 2 => " · 拉伸", _ => "" };
-        Details = baseDetails + fitLabel;
+        var speedLabel = !IsImage && Speed != 100 ? $" · {FormatSpeed(Speed)}" : "";
+        Details = baseDetails + fitLabel + speedLabel;
     }
     public void SetActive(bool value)
     {
@@ -105,19 +150,23 @@ public sealed class VideoItem : INotifyPropertyChanged
     {
         try
         {
-            var (computed, stream) = await Task.Run(async () =>
+            var (computed, sizeBytes, lastWriteUtc, stream) = await Task.Run(async () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var sizeBytes = (ulong)Math.Max(0L, new FileInfo(Path).Length);
-                var detailsText = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {FormatFileSize(sizeBytes)}";
+                var info = new FileInfo(Path);
+                var length = Math.Max(0L, info.Length);
+                var modified = info.LastWriteTimeUtc;
+                var detailsText = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {FormatFileSize((ulong)length)}";
                 var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
                 var thumb = await file.GetThumbnailAsync(IsImage ? ThumbnailMode.PicturesView : ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
                     .AsTask(cancellationToken);
-                return (detailsText, thumb);
+                return (detailsText, length, modified, thumb);
             }, cancellationToken);
             using var ownedStream = stream;
             cancellationToken.ThrowIfCancellationRequested();
             IsMissing = false;
+            FileSizeBytes = sizeBytes;
+            LastWriteTimeUtc = lastWriteUtc;
             baseDetails = computed;
             if (ownedStream is null) { RefreshDetails(); return false; }
             var image = new BitmapImage();

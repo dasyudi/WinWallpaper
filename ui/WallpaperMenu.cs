@@ -87,6 +87,39 @@ public sealed partial class MainWindow
             customVolume.Click += async (_, _) => await ShowVolumeDialogAsync(video);
             volume.Items.Add(customVolume);
             menu.Items.Add(volume);
+
+            var speed = new MenuFlyoutSubItem
+            {
+                Text = $"播放倍速（{VideoItem.FormatSpeed(video.Speed)}）",
+                Icon = MenuIcon("\uEC4A"),
+                Tag = video.Path,
+                Template = subItemTemplate
+            };
+            var speedGroup = Guid.NewGuid().ToString("N");
+            var speedPresets = new (string Label, int Value)[]
+            {
+                ("0.5×", 50),
+                ("0.75×", 75),
+                ("1.0×（正常）", 100),
+                ("1.25×", 125),
+                ("1.5×", 150),
+                ("2.0×", 200)
+            };
+            foreach (var (label, value) in speedPresets)
+            {
+                var choice = new RadioMenuFlyoutItem
+                {
+                    Text = label, GroupName = speedGroup, IsChecked = video.Speed == value,
+                    Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
+                };
+                choice.Click += async (sender, _) =>
+                {
+                    if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string rate })
+                        await SendAsync("video-speed", path, rate);
+                };
+                speed.Items.Add(choice);
+            }
+            menu.Items.Add(speed);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         var exists = File.Exists(video.Path);

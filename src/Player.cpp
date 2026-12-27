@@ -522,7 +522,7 @@ SIZE Player::TargetOutputSize() const {
 }
 
 void Player::Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
-    int volume, bool temporarilyMuted, double startTime) {
+    int volume, bool temporarilyMuted, double startTime, int speed) {
     ComPtr<ID3D11Device> sharedDevice = std::move(device_);
     ComPtr<IDCompositionDevice> sharedComposition = std::move(composition_);
     std::wstring sharedAdapter = std::move(adapterName_);
@@ -530,6 +530,7 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     window_ = window;
     fit_ = fit;
     volume_ = std::clamp(volume, 0, 100);
+    speed_ = std::clamp(speed, MinPlaybackSpeed, MaxPlaybackSpeed);
     const bool wantAudioModule = !muted && volume_ > 0;
     audioPipelineActive_ = wantAudioModule;
     muted_ = muted || temporarilyMuted;
@@ -806,6 +807,11 @@ void Player::Ready() {
     Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
     Check(composition_->Commit(), L"提交视频画面失败");
     ready_ = true;
+    if (speed_ != DefaultPlaybackSpeed) {
+        const double rate = static_cast<double>(speed_) / 100.0;
+        engine_->SetDefaultPlaybackRate(rate);
+        engine_->SetPlaybackRate(rate);
+    }
     if (startTime_ > 0.05) {
         const double duration = engine_->GetDuration();
         if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1)
@@ -907,6 +913,21 @@ void Player::SetVolume(int volume) {
         Check(engine_->SetVolume(static_cast<double>(volume_) / 100.0), L"设置音量失败");
 }
 
+void Player::SetSpeed(int speed) {
+    if (speed < MinPlaybackSpeed || speed > MaxPlaybackSpeed)
+        throw Failure(L"播放倍速参数无效", E_INVALIDARG);
+    speed_ = speed;
+    if (engine_ && ready_) {
+        const double rate = static_cast<double>(speed_) / 100.0;
+        engine_->SetDefaultPlaybackRate(rate);
+        engine_->SetPlaybackRate(rate);
+    }
+}
+
+void Player::UpdateImagePath(const fs::path& path) {
+    if (isImagePath_ && !path.empty()) imagePath_ = path;
+}
+
 void Player::SetFit(FitMode fit) {
     if (fit_ == fit) return;
     const auto previous = fit_;
@@ -942,7 +963,7 @@ void Player::Close() {
     lastVideoFit_ = FitMode::Fill;
     videoStreamConfigured_ = false;
     muted_ = true; audioPipelineActive_ = false; usingNv12_ = false;
-    volume_ = 100; startTime_ = 0.0;
+    volume_ = 100; speed_ = DefaultPlaybackSpeed; startTime_ = 0.0;
     videoFrameReady_ = playbackValidated_ = false;
     firstFrame_ = FirstFrame::Waiting;
 }

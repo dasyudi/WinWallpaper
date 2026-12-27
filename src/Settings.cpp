@@ -112,7 +112,7 @@ UINT ReadIniUint(const std::unordered_map<std::wstring, std::wstring>& entries, 
     }
     return value;
 }
-bool ParseIniVolume(const std::wstring& text, int& out) {
+bool ParseIniBoundedInt(const std::wstring& text, int minValue, int maxValue, int& out) {
     if (text.empty() || text.size() > 3) return false;
     if (text.size() > 1 && text[0] == L'0') return false;
     int value = 0;
@@ -120,9 +120,15 @@ bool ParseIniVolume(const std::wstring& text, int& out) {
         if (ch < L'0' || ch > L'9') return false;
         value = value * 10 + static_cast<int>(ch - L'0');
     }
-    if (value < 0 || value > 100) return false;
+    if (value < minValue || value > maxValue) return false;
     out = value;
     return true;
+}
+bool ParseIniVolume(const std::wstring& text, int& out) {
+    return ParseIniBoundedInt(text, 0, 100, out);
+}
+bool ParseIniSpeed(const std::wstring& text, int& out) {
+    return ParseIniBoundedInt(text, MinPlaybackSpeed, MaxPlaybackSpeed, out);
 }
 int HexNibble(wchar_t ch) {
     if (ch >= L'0' && ch <= L'9') return ch - L'0';
@@ -216,7 +222,7 @@ HANDLE OpenVolumeBySerial(ULONGLONG volumeSerial, const fs::path& hintPath) {
         if (!triedRoot.empty() && CompareStringOrdinal(cursor, -1, triedRoot.c_str(), -1, TRUE) == CSTR_EQUAL)
             continue;
         const UINT driveType = GetDriveTypeW(cursor);
-        if (driveType != DRIVE_FIXED && driveType != DRIVE_REMOVABLE && driveType != DRIVE_RAMDISK)
+        if (driveType != DRIVE_FIXED && driveType != DRIVE_RAMDISK)
             continue;
         if (HANDLE handle = OpenMatchingVolumeRoot(cursor, volumeSerial); handle != INVALID_HANDLE_VALUE)
             return handle;
@@ -375,6 +381,7 @@ Settings Settings::Load(const fs::path& directory) {
     if (ParseIniVolume(ReadIni(entries, L"general", L"volume"), generalVolume)) value.volume = generalVolume;
     value.pauseFullscreen = ReadIni(entries, L"general", L"pausefullscreen") != L"0";
     value.releaseOnCover = ReadIni(entries, L"general", L"releaseoncover") == L"1";
+    value.muteOnOtherAudio = ReadIni(entries, L"general", L"muteonotheraudio") != L"0";
     value.manualPaused = ReadIni(entries, L"general", L"manualpaused") == L"1";
     const auto fit = ReadIni(entries, L"general", L"fit");
     if (fit == L"1") value.fit = FitMode::Fit;
@@ -398,6 +405,8 @@ Settings Settings::Load(const fs::path& directory) {
                 if (ParseIniVolume(ReadIni(entries, section, L"volume"), itemVolume)) preferences.volume = itemVolume;
                 const auto mode = ReadIni(entries, section, L"fit");
                 if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
+                int itemSpeed = DefaultPlaybackSpeed;
+                if (ParseIniSpeed(ReadIni(entries, section, L"speed"), itemSpeed)) preferences.speed = itemSpeed;
                 value.wallpaperOptions.push_back({normalized, preferences});
             }
         } catch (const Failure&) { /* Ignore invalid entries without losing the remaining library. */ }
@@ -411,7 +420,7 @@ Settings Settings::Load(const fs::path& directory) {
                 value.folders.push_back(normalized);
         } catch (const Failure&) {}
     }
-    const UINT excludedCount = std::min(ReadIniUint(entries, L"excluded", L"count"), static_cast<UINT>(MaxVideos));
+    const UINT excludedCount = std::min(ReadIniUint(entries, L"excluded", L"count"), static_cast<UINT>(MaxExcluded));
     value.excluded.reserve(excludedCount);
     for (UINT i = 0; i < excludedCount; ++i) {
         try {
@@ -432,6 +441,8 @@ Settings Settings::Load(const fs::path& directory) {
             if (ParseIniVolume(ReadIni(entries, section, L"volume"), itemVolume)) preferences.volume = itemVolume;
             const auto mode = ReadIni(entries, section, L"fit");
             if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
+            int itemSpeed = DefaultPlaybackSpeed;
+            if (ParseIniSpeed(ReadIni(entries, section, L"speed"), itemSpeed)) preferences.speed = itemSpeed;
             const auto existing = std::find_if(value.wallpaperOptions.begin(), value.wallpaperOptions.end(),
                 [&](const WallpaperOptions& option) { return SameVideoPath(option.path, normalized); });
             if (existing == value.wallpaperOptions.end()) value.wallpaperOptions.push_back({normalized, preferences});
@@ -484,6 +495,7 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\nVolume=" << volume
         << L"\r\nPauseFullscreen=" << (pauseFullscreen ? 1 : 0)
         << L"\r\nReleaseOnCover=" << (releaseOnCover ? 1 : 0)
+        << L"\r\nMuteOnOtherAudio=" << (muteOnOtherAudio ? 1 : 0)
         << L"\r\nManualPaused=" << (manualPaused ? 1 : 0)
         << L"\r\nFit=" << static_cast<int>(fit) << L"\r\nActive=" << quotePath(active)
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";
@@ -493,13 +505,15 @@ void Settings::Save(const fs::path& directory) const {
         const auto preferences = PreferencesAt(i);
         output << L"[Wallpaper" << i << L"]\r\nMute=" << (preferences.mute ? 1 : 0)
             << L"\r\nVolume=" << std::clamp(preferences.volume, 0, 100)
-            << L"\r\nFit=" << static_cast<int>(preferences.fit) << L"\r\n";
+            << L"\r\nFit=" << static_cast<int>(preferences.fit)
+            << L"\r\nSpeed=" << std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed) << L"\r\n";
     }
     output << L"[Folders]\r\nCount=" << folders.size() << L"\r\n";
     for (size_t i = 0; i < folders.size(); ++i)
         output << i << L'=' << quoteFolder(folders[i]) << L"\r\n";
-    output << L"[Excluded]\r\nCount=" << excluded.size() << L"\r\n";
-    for (size_t i = 0; i < excluded.size(); ++i)
+    const size_t savedExcludedCount = std::min(excluded.size(), MaxExcluded);
+    output << L"[Excluded]\r\nCount=" << savedExcludedCount << L"\r\n";
+    for (size_t i = 0; i < savedExcludedCount; ++i)
         output << i << L'=' << quotePath(excluded[i]) << L"\r\n";
     std::vector<const WallpaperOptions*> folderPrefs;
     for (const auto& option : wallpaperOptions) {
@@ -514,7 +528,8 @@ void Settings::Save(const fs::path& directory) const {
         output << L"[WallpaperPref" << i << L"]\r\nPath=" << quotePath(option.path)
             << L"\r\nMute=" << (option.preferences.mute ? 1 : 0)
             << L"\r\nVolume=" << std::clamp(option.preferences.volume, 0, 100)
-            << L"\r\nFit=" << static_cast<int>(option.preferences.fit) << L"\r\n";
+            << L"\r\nFit=" << static_cast<int>(option.preferences.fit)
+            << L"\r\nSpeed=" << std::clamp(option.preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed) << L"\r\n";
     }
     const auto isTrackedIdentity = [&](const FileIdentityEntry& entry) {
         if (!entry.identity.valid) return false;
@@ -573,6 +588,8 @@ void Settings::SetPreferences(const fs::path& path, WallpaperPreferences prefere
         throw Failure(L"音量参数无效", E_INVALIDARG);
     if (preferences.fit < FitMode::Fill || preferences.fit > FitMode::Stretch)
         throw Failure(L"画面适配参数无效", E_INVALIDARG);
+    if (preferences.speed < MinPlaybackSpeed || preferences.speed > MaxPlaybackSpeed)
+        throw Failure(L"播放倍速参数无效", E_INVALIDARG);
     const auto entry = std::find_if(wallpaperOptions.begin(), wallpaperOptions.end(),
         [&](const WallpaperOptions& option) { return SameVideoPath(option.path, normalized); });
     if (entry == wallpaperOptions.end()) wallpaperOptions.push_back({normalized, preferences});

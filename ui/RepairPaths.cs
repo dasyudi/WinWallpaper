@@ -20,7 +20,7 @@ public sealed partial class MainWindow
             lastAutoRescanAt = DateTimeOffset.UtcNow;
             ApplyState(await core.SendAsync("rescan"));
             if (closing) return;
-            RefreshRecoveredThumbnails();
+            _ = RefreshRecoveredThumbnailsAsync();
 
             var added = state.Videos.Count(path => !beforeVideos.Contains(path));
             var removed = beforeVideos.Count(path => !state.Videos.Contains(path, StringComparer.OrdinalIgnoreCase));
