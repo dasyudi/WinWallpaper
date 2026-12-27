@@ -17,21 +17,52 @@ bool CoversRectangle(const RECT& frame, const RECT& area, LONG tolerance = 2) {
     return frame.left <= area.left + tolerance && frame.top <= area.top + tolerance &&
         frame.right >= area.right - tolerance && frame.bottom >= area.bottom - tolerance;
 }
+bool EqualsIgnoreCase(std::wstring_view left, std::wstring_view right) {
+    return left.size() == right.size() &&
+        CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
+            right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+}
+std::wstring ProcessFileName(DWORD pid) {
+    if (!pid) return {};
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return {};
+    wchar_t stackBuffer[MAX_PATH]{};
+    DWORD length = ARRAYSIZE(stackBuffer);
+    std::wstring fullPath;
+    if (QueryFullProcessImageNameW(process, 0, stackBuffer, &length) && length > 0) {
+        fullPath.assign(stackBuffer, length);
+    } else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        std::wstring buffer(32768, L'\0');
+        length = static_cast<DWORD>(buffer.size());
+        if (QueryFullProcessImageNameW(process, 0, buffer.data(), &length) && length > 0) {
+            buffer.resize(length);
+            fullPath = std::move(buffer);
+        }
+    }
+    CloseHandle(process);
+    if (fullPath.empty()) return {};
+    const auto slash = fullPath.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? fullPath : fullPath.substr(slash + 1);
+}
 bool IsCoverageCandidate(HWND window, DWORD ownProcess) {
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
     if (pid == ownProcess) return false;
     const auto extendedStyle = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if (extendedStyle & WS_EX_TRANSPARENT) return false;
+    if ((extendedStyle & WS_EX_TRANSPARENT) ||
+        ((extendedStyle & WS_EX_TOOLWINDOW) && (extendedStyle & WS_EX_NOREDIRECTIONBITMAP)))
+        return false;
     if (extendedStyle & WS_EX_LAYERED) {
         COLORREF color{}; BYTE alpha{255}; DWORD flags{};
         if (GetLayeredWindowAttributes(window, &color, &alpha, &flags) &&
             ((flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 255))) return false;
     }
-    wchar_t classBuffer[64]{};
-    GetClassNameW(window, classBuffer, ARRAYSIZE(classBuffer));
-    const std::wstring_view name(classBuffer);
-    if (name == L"Progman" || name == L"WorkerW" || name == L"Shell_TrayWnd" || name == L"Shell_SecondaryTrayWnd")
+    wchar_t classBuffer[256]{};
+    const int classLength = GetClassNameW(window, classBuffer, ARRAYSIZE(classBuffer));
+    const std::wstring_view name(classBuffer, classLength > 0 ? static_cast<size_t>(classLength) : 0);
+    if (IsIgnoredCoverageWindow(name, extendedStyle)) return false;
+    if (name == L"Windows.UI.Core.CoreWindow" &&
+        IsIgnoredCoverageWindow(name, extendedStyle, ProcessFileName(pid)))
         return false;
     BOOL cloaked{};
     if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
@@ -106,6 +137,29 @@ void AttachToDesktop(HWND window, const DesktopTarget& target, HWND behind) {
         bounds.right - bounds.left, bounds.bottom - bounds.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED), L"调整壁纸位置失败");
     RedrawWindow(target.icons, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+bool IsIgnoredCoverageWindow(std::wstring_view className, LONG_PTR extendedStyle, std::wstring_view processFileName) {
+    if (extendedStyle & WS_EX_TRANSPARENT) return true;
+    // DirectComposition / XAML Island tool windows (e.g. Windows 11 Alt+Tab, Task View, Snap Assist)
+    // span the desktop work area with a non-opaque overlay surface rather than an opaque app window.
+    if ((extendedStyle & WS_EX_TOOLWINDOW) && (extendedStyle & WS_EX_NOREDIRECTIONBITMAP)) return true;
+    if (className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        className == L"XamlExplorerHostIslandWindow" || className == L"MultitaskingViewFrame" ||
+        className == L"TaskSwitcherWnd" || className == L"TaskSwitcherOverlayWnd" ||
+        className == L"ForegroundStaging" || className == L"LivePreview" ||
+        className == L"ApplicationManager_DesktopShellWindow")
+        return true;
+    if (className == L"Windows.UI.Core.CoreWindow" && !processFileName.empty()) {
+        if (EqualsIgnoreCase(processFileName, L"TextInputHost.exe") ||
+            EqualsIgnoreCase(processFileName, L"StartMenuExperienceHost.exe") ||
+            EqualsIgnoreCase(processFileName, L"SearchHost.exe") ||
+            EqualsIgnoreCase(processFileName, L"ShellExperienceHost.exe") ||
+            EqualsIgnoreCase(processFileName, L"ShellHost.exe") ||
+            EqualsIgnoreCase(processFileName, L"explorer.exe"))
+            return true;
+    }
+    return false;
 }
 bool IsFullscreenOnPrimary(DWORD ownProcess) {
     return CoversPrimaryMonitor(GetForegroundWindow(), ownProcess);
