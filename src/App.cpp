@@ -82,13 +82,21 @@ bool SameExecutableWindow(HWND window, const fs::path& expectedExecutable) {
     buffer.resize(length);
     return SameVideoPath(fs::path(buffer).lexically_normal(), expectedExecutable);
 }
-bool HasOtherActiveAudioSession(DWORD ownProcess) {
+bool HasOtherActiveAudioSession(DWORD ownProcess, ComPtr<IUnknown>& enumeratorCache) {
     ComPtr<IMMDeviceEnumerator> enumerator;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
-        return false;
+    if (enumeratorCache) {
+        if (FAILED(enumeratorCache.As(&enumerator))) enumeratorCache.Reset();
+    }
+    if (!enumerator) {
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) || !enumerator)
+            return false;
+        enumeratorCache = enumerator;
+    }
     ComPtr<IMMDeviceCollection> devices;
-    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices)
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices) {
+        enumeratorCache.Reset();
         return false;
+    }
     UINT deviceCount = 0;
     if (FAILED(devices->GetCount(&deviceCount)) || deviceCount == 0)
         return false;
@@ -165,6 +173,7 @@ App::~App() {
     alive_->store(false, std::memory_order_release);
     UpdateWinEventHooks(false);
     Stop(false);
+    audioEnumerator_.Reset();
     if (policyTimerActive_ && controller_) KillTimer(controller_, PolicyTimer);
     if (tray_.hWnd) Shell_NotifyIconW(NIM_DELETE, &tray_);
     if (sessionPowerNotify_) UnregisterPowerSettingNotification(sessionPowerNotify_);
@@ -997,6 +1006,12 @@ void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
         generation_ = ++lastGeneration_;
         const auto preferences = settings_.PreferencesFor(path);
         const bool wantMute = !preferences.AudioEnabled();
+        if (settings_.muteOnOtherAudio && !IsImage(path) && preferences.AudioEnabled()) {
+            otherAudioMuted_ = QueryOtherAudioActive(true);
+        } else {
+            otherAudioMuted_ = false;
+            lastAudioSessionCheckAt_ = 0;
+        }
         const bool tempMute = (HasRetainedWallpaper() && preferences.AudioEnabled()) || otherAudioMuted_;
         player_->Open(wallpaper_, controller_, generation_, path, wantMute, preferences.fit,
             preferences.volume, tempMute, startTime, preferences.speed);
@@ -1086,21 +1101,27 @@ void App::CommitWallpaper() {
         if (IsImage(next.active)) {
             next.manualPaused = false;
             policy_.manual = false;
-        } else {
-            const auto prefs = next.PreferencesFor(next.active);
-            player_->SetVolume(prefs.volume);
-            player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
-            player_->SetSpeed(prefs.speed);
         }
         next.Save(dataDirectory_);
         settings_ = std::move(next);
         ++libraryMutationSeq_;
         pendingVideo_.clear();
-    } else {
+    }
+    if (!IsImage(settings_.active)) {
         const auto prefs = settings_.PreferencesFor(settings_.active);
+        if (settings_.muteOnOtherAudio && prefs.AudioEnabled() && currentReason_ == PauseReason::None &&
+            wallpaper_ && !autoUnloaded_) {
+            otherAudioMuted_ = QueryOtherAudioActive(true);
+        } else {
+            otherAudioMuted_ = false;
+            lastAudioSessionCheckAt_ = 0;
+        }
         player_->SetVolume(prefs.volume);
         player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
         player_->SetSpeed(prefs.speed);
+    } else {
+        otherAudioMuted_ = false;
+        lastAudioSessionCheckAt_ = 0;
     }
     audioReloading_ = false;
     playbackReadyBy_ = 0;
@@ -1112,6 +1133,7 @@ void App::Stop(bool clearActive) {
     stopping_ = true;
     audioReloading_ = false;
     otherAudioMuted_ = false;
+    lastAudioSessionCheckAt_ = 0;
     CloseLoadedWallpaper();
     DiscardRetainedWallpaper();
     stopping_ = false; desktopRecovery_ = DesktopRecovery::None; autoUnloaded_ = false;
@@ -1166,6 +1188,14 @@ bool App::ShouldCheckOtherAudio() const {
     if (currentReason_ != PauseReason::None) return false;
     return settings_.PreferencesFor(path).AudioEnabled();
 }
+bool App::QueryOtherAudioActive(bool force) {
+    if (options_.smoke || options_.testSession) return testOtherAudioActive_;
+    const ULONGLONG now = GetTickCount64();
+    if (!force && lastAudioSessionCheckAt_ != 0 && now - lastAudioSessionCheckAt_ < 500)
+        return otherAudioMuted_;
+    lastAudioSessionCheckAt_ = now ? now : 1;
+    return HasOtherActiveAudioSession(GetCurrentProcessId(), audioEnumerator_);
+}
 bool App::NeedsPolicyTimer() const {
     if (playbackReadyBy_ != 0) return true;
     if (desktopRecovery_ != DesktopRecovery::None && !autoUnloaded_ && !PlaybackPath().empty()) return true;
@@ -1212,7 +1242,7 @@ void App::UpdatePolicyTimer() {
         policyTimerActive_ = false;
     }
 }
-void App::RefreshPolicy() {
+void App::RefreshPolicy(bool checkAudioNow) {
     policy_.pauseFullscreen = settings_.pauseFullscreen;
     const auto& path = PlaybackPath();
     const bool staticWallpaper = !path.empty() && IsImage(path);
@@ -1257,9 +1287,8 @@ void App::RefreshPolicy() {
         }
     } else player_->SetPaused(reason != PauseReason::None);
     const bool checkOtherAudio = ShouldCheckOtherAudio();
-    const bool duckAudio = checkOtherAudio
-        ? (options_.smoke || options_.testSession ? testOtherAudioActive_ : HasOtherActiveAudioSession(GetCurrentProcessId()))
-        : false;
+    if (!checkOtherAudio) lastAudioSessionCheckAt_ = 0;
+    const bool duckAudio = checkOtherAudio ? QueryOtherAudioActive(checkAudioNow) : false;
     if (duckAudio != otherAudioMuted_) {
         otherAudioMuted_ = duckAudio;
         if (wallpaper_ && player_ && !player_->IsImage() && player_->HasAudioPipeline()) {
@@ -1442,7 +1471,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         return lparam == 1 && wparam != 0 && wparam == snapshotRevision_ ? 2 : 1;
     case MsgCoverageCheck:
         g_coverageCheckPending.store(false, std::memory_order_release);
-        RefreshPolicy();
+        RefreshPolicy(false);
         return 0;
     case WM_COPYDATA: {
         return ReceiveCommand(ReadCommandPacket(reinterpret_cast<const COPYDATASTRUCT*>(lparam))) ? 1 : 0;
@@ -1546,13 +1575,22 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         if (wallpaper_ || HasRetainedWallpaper()) {
             try {
                 const auto target = FindDesktop();
-                if (HasRetainedWallpaper()) {
-                    AttachToDesktop(retained_.window, target);
-                    retained_.player->Resize();
-                }
-                if (wallpaper_) {
-                    AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
-                    player_->Resize();
+                if (wallpaper_ && !player_->IsImage() && !player_->MatchesPrimaryAdapter()) {
+                    const double resumePos = player_->IsReady() ? player_->Time() : 0.0;
+                    CloseLoadedWallpaper();
+                    DiscardRetainedWallpaper();
+                    audioReloading_ = false;
+                    OpenWallpaperOn(target, resumePos);
+                    UpdateUi();
+                } else {
+                    if (HasRetainedWallpaper()) {
+                        AttachToDesktop(retained_.window, target);
+                        retained_.player->Resize(true);
+                    }
+                    if (wallpaper_) {
+                        AttachToDesktop(wallpaper_, target, HasRetainedWallpaper() ? retained_.window : nullptr);
+                        player_->Resize(true);
+                    }
                 }
             } catch (const Failure&) {
                 if (desktopRecovery_ != DesktopRecovery::SignIn && !autoUnloaded_ && !PlaybackPath().empty()) {

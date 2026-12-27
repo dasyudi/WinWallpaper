@@ -32,7 +32,7 @@ public:
     void FinishImageDecode();
     // Returns true once a pending wallpaper is ready to be saved.
     bool HandlePlaybackEvent(DWORD event);
-    void Resize();
+    void Resize(bool forceCommit = false);
     void PaintImage(HDC dc, RECT destination, const RECT* clip = nullptr) const;
     void SetPaused(bool paused);
     void SetMuted(bool muted);
@@ -40,6 +40,7 @@ public:
     void SetSpeed(int speed);
     void SetFit(FitMode fit);
     void UpdateImagePath(const fs::path& path);
+    bool MatchesPrimaryAdapter() const;
     void Close();
     bool IsReady() const { return ready_; }
     bool HasVideoFrame() const { return videoFrameReady_; }
@@ -78,7 +79,7 @@ private:
     void StepToFirstFrame();
     HWND window_{};
     bool ready_{}, paused_{}, isImagePath_{};
-    bool muted_{true}, audioPipelineActive_{}, usingNv12_{};
+    bool muted_{true}, audioPipelineActive_{}, usingNv12_{}, speedApplied_{};
     int volume_{100}, speed_{DefaultPlaybackSpeed};
     double startTime_{};
     bool videoFrameReady_{}, playbackValidated_{};
@@ -97,6 +98,8 @@ private:
     mutable LONG cachedWidth_{}, cachedHeight_{};
     mutable FitMode cachedFit_{FitMode::Fill};
     std::wstring adapterName_;
+    LUID adapterLuid_{};
+    bool hasAdapterLuid_{};
     ComPtr<ID3D11Device> device_;
     ComPtr<IMFDXGIDeviceManager> manager_;
     ComPtr<IMFMediaEngine> engine_;
