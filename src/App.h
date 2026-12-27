@@ -23,7 +23,7 @@ public:
     void ShowLibrary();
     bool Apply(const fs::path& path);
     void Stop(bool clearActive = true);
-    void RefreshPolicy();
+    void RefreshPolicy(bool checkAudioNow = true);
     void UpdateUi();
     void Save();
     void PublishStatus();
@@ -113,6 +113,7 @@ private:
     void FailPlayback(const Failure& error);
     bool ShouldCheckDesktopCoverage() const;
     bool ShouldCheckOtherAudio() const;
+    bool QueryOtherAudioActive(bool force);
     bool NeedsPolicyTimer() const;
     void UpdatePolicyTimer();
     void UpdateWinEventHooks(bool enabled);
@@ -147,7 +148,8 @@ private:
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<AsyncRescanSlot> asyncRescanSlot_ = std::make_shared<AsyncRescanSlot>();
     DesktopRecovery desktopRecovery_{DesktopRecovery::None};
-    ULONGLONG recoveryAt_{}, playbackReadyBy_{}, startupCheckedAt_{};
+    ULONGLONG recoveryAt_{}, playbackReadyBy_{}, startupCheckedAt_{}, lastAudioSessionCheckAt_{};
+    ComPtr<IUnknown> audioEnumerator_;
     UINT recoveryAttempts_{};
     StartupState cachedStartup_{StartupState::Disabled};
     WPARAM snapshotRevision_{};

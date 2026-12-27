@@ -509,6 +509,18 @@ void Player::ShareGraphicsFrom(const Player& other) {
     device_ = other.device_;
     composition_ = other.composition_;
     adapterName_ = other.adapterName_;
+    adapterLuid_ = other.adapterLuid_;
+    hasAdapterLuid_ = other.hasAdapterLuid_;
+}
+
+bool Player::MatchesPrimaryAdapter() const {
+    if (IsImage() || !hasAdapterLuid_ || !device_) return true;
+    const auto primary = FindPrimaryMonitorAdapter();
+    if (!primary) return true;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(primary->GetDesc1(&desc))) return true;
+    return desc.AdapterLuid.LowPart == adapterLuid_.LowPart &&
+        desc.AdapterLuid.HighPart == adapterLuid_.HighPart;
 }
 
 SIZE Player::TargetOutputSize() const {
@@ -526,6 +538,8 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     ComPtr<ID3D11Device> sharedDevice = std::move(device_);
     ComPtr<IDCompositionDevice> sharedComposition = std::move(composition_);
     std::wstring sharedAdapter = std::move(adapterName_);
+    const LUID sharedAdapterLuid = adapterLuid_;
+    const bool sharedHasAdapterLuid = hasAdapterLuid_;
     Close();
     window_ = window;
     fit_ = fit;
@@ -588,6 +602,8 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
         device_ = std::move(sharedDevice);
         composition_ = std::move(sharedComposition);
         adapterName_ = std::move(sharedAdapter);
+        adapterLuid_ = sharedAdapterLuid;
+        hasAdapterLuid_ = sharedHasAdapterLuid;
     } else {
         sharedComposition.Reset();
         sharedDevice.Reset();
@@ -614,6 +630,8 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
         DXGI_ADAPTER_DESC description{};
         Check(adapter->GetDesc(&description), L"读取显卡信息失败");
         adapterName_ = description.Description;
+        adapterLuid_ = description.AdapterLuid;
+        hasAdapterLuid_ = true;
         Check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition_)), L"创建桌面合成设备失败");
     }
 
@@ -622,6 +640,8 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     Check(manager_->ResetDevice(device_.Get(), token), L"连接视频硬件设备失败");
     Check(composition_->CreateTargetForHwnd(window, TRUE, &target_), L"创建视频合成目标失败");
     Check(composition_->CreateVisual(&visual_), L"创建视频画面失败");
+    visual_->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+    visual_->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD);
     Check(target_->SetRoot(visual_.Get()), L"设置视频合成目标失败");
 
     ComPtr<IMFMediaEngineClassFactory> factory;
@@ -812,6 +832,7 @@ void Player::Ready() {
         engine_->SetDefaultPlaybackRate(rate);
         engine_->SetPlaybackRate(rate);
     }
+    speedApplied_ = true;
     if (startTime_ > 0.05) {
         const double duration = engine_->GetDuration();
         if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1)
@@ -846,7 +867,7 @@ bool Player::HandlePlaybackEvent(DWORD event) {
     return true;
 }
 
-void Player::Resize() {
+void Player::Resize(bool forceCommit) {
     if (IsImage()) {
         if (window_ && !imagePixels_.empty()) {
             const auto target = TargetOutputSize();
@@ -865,8 +886,10 @@ void Player::Resize() {
     const auto w = static_cast<UINT>(destination.right);
     const auto h = static_cast<UINT>(destination.bottom);
     if (!w || !h) return;
-    if (videoStreamConfigured_ && lastVideoWidth_ == w && lastVideoHeight_ == h && lastVideoFit_ == fit_)
+    if (videoStreamConfigured_ && lastVideoWidth_ == w && lastVideoHeight_ == h && lastVideoFit_ == fit_) {
+        if (forceCommit && ready_ && composition_) composition_->Commit();
         return;
+    }
     MFVideoNormalizedRect source{0, 0, 1, 1};
     if (fit_ == FitMode::Fill) {
         const auto crop = FillCrop(width_, height_, w, h);
@@ -886,6 +909,7 @@ void Player::Resize() {
     lastVideoHeight_ = h;
     lastVideoFit_ = fit_;
     videoStreamConfigured_ = true;
+    if (ready_ && composition_) composition_->Commit();
 }
 
 void Player::SetPaused(bool paused) {
@@ -902,25 +926,29 @@ void Player::SetPaused(bool paused) {
 }
 
 void Player::SetMuted(bool muted) {
-    muted_ = muted;
+    if (muted_ == muted) return;
     if (engine_) Check(engine_->SetMuted(muted || !audioPipelineActive_), L"设置静音失败");
+    muted_ = muted;
 }
 
 void Player::SetVolume(int volume) {
     if (volume < 0 || volume > 100) throw Failure(L"音量参数无效", E_INVALIDARG);
-    volume_ = volume;
+    if (volume_ == volume) return;
     if (engine_ && audioPipelineActive_)
-        Check(engine_->SetVolume(static_cast<double>(volume_) / 100.0), L"设置音量失败");
+        Check(engine_->SetVolume(static_cast<double>(volume) / 100.0), L"设置音量失败");
+    volume_ = volume;
 }
 
 void Player::SetSpeed(int speed) {
     if (speed < MinPlaybackSpeed || speed > MaxPlaybackSpeed)
         throw Failure(L"播放倍速参数无效", E_INVALIDARG);
+    if (speed_ == speed && (!ready_ || speedApplied_)) return;
     speed_ = speed;
     if (engine_ && ready_) {
         const double rate = static_cast<double>(speed_) / 100.0;
         engine_->SetDefaultPlaybackRate(rate);
         engine_->SetPlaybackRate(rate);
+        speedApplied_ = true;
     }
 }
 
@@ -955,6 +983,8 @@ void Player::Close() {
     surfaceHandle_ = nullptr;
     manager_.Reset(); device_.Reset();
     adapterName_.clear();
+    adapterLuid_ = {};
+    hasAdapterLuid_ = false;
     imagePath_.clear();
     std::vector<BYTE>().swap(imagePixels_);
     window_ = nullptr; ready_ = false; paused_ = false; isImagePath_ = false; width_ = height_ = 0;
@@ -962,7 +992,7 @@ void Player::Close() {
     lastVideoWidth_ = lastVideoHeight_ = 0;
     lastVideoFit_ = FitMode::Fill;
     videoStreamConfigured_ = false;
-    muted_ = true; audioPipelineActive_ = false; usingNv12_ = false;
+    muted_ = true; audioPipelineActive_ = false; usingNv12_ = false; speedApplied_ = false;
     volume_ = 100; speed_ = DefaultPlaybackSpeed; startTime_ = 0.0;
     videoFrameReady_ = playbackValidated_ = false;
     firstFrame_ = FirstFrame::Waiting;

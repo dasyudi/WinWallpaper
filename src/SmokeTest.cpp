@@ -1373,6 +1373,9 @@ int RunAudioTest(const fs::path& video, const fs::path& directory) {
             std::abs(app.player_->engine_->GetDefaultPlaybackRate() - 1.5) < 0.05,
             "per-video playback speed applies natively in place");
         app.ReceiveCommand(L"video-speed\n" + input.wstring() + L"\n100");
+        app.player_->SetSpeed(100);
+        Expect(app.player_->MatchesPrimaryAdapter(),
+            "hardware video device matches the primary monitor adapter");
 
         // 4c. Auto-mute when another app plays audio mutes and restores in place without engine reload.
         app.settings_.muteOnOtherAudio = true;
@@ -1393,7 +1396,18 @@ int RunAudioTest(const fs::path& video, const fs::path& directory) {
         app.testOtherAudioActive_ = false;
         app.ReceiveCommand(L"mute-other-audio\n1");
 
-        // 4d. Seeking to saved timestamp resumes playback near that position (used after resource release).
+        // 4d. Opening an unmuted video while another app plays audio starts muted immediately (no 1-second leak).
+        app.testOtherAudioActive_ = true;
+        app.Stop(false);
+        app.OpenWallpaperOn(desktop, 0.0);
+        Expect(pump([&] { return app.player_->IsReady(); }, 8000) && app.otherAudioMuted_ && app.player_->IsMuted(),
+            "opening an unmuted video while another app plays audio starts muted without leaking audio");
+        app.testOtherAudioActive_ = false;
+        app.RefreshPolicy();
+        Expect(!app.otherAudioMuted_ && !app.player_->IsMuted(),
+            "unmutes cleanly once the pre-existing external audio stops");
+
+        // 4e. Seeking to saved timestamp resumes playback near that position (used after resource release).
         pump([&] { return app.player_->Time() > 0.6; }, 3000);
         const double savedPos = app.player_->Time();
         app.Stop(false);

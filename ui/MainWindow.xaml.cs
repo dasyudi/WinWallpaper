@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -42,11 +43,18 @@ public sealed partial class MainWindow : Window
     private static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PendingPollInterval = TimeSpan.FromMilliseconds(100);
     private readonly DispatcherTimer timer = new() { Interval = IdlePollInterval };
-    private readonly DispatcherTimer volumeCommitTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly DispatcherTimer volumeCommitTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly DispatcherTimer dragLeaveTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private readonly DispatcherTimer importDismissTimer = new();
     private readonly bool isTest;
     private CoreState state = new();
-    private bool updating, refreshing, closing, pausedByMinimize, draggingVolume, volumeCommitInFlight, coreDisconnected;
+    private CoreState? lastSourcesState;
+    private Dictionary<string, bool>? standaloneAvailabilityCache;
+    private bool updating, refreshing, closing, pausedByMinimize, coreDisconnected;
+    private bool volumeDragActive, volumePointerDown, volumeCommitRunning, volumeCommitPending, volumeFinalCommitRequested;
+    private bool dialogOpen, compactCurrentCard, xamlRootSubscribed;
+    private DateTimeOffset lastMinSizeCheckAt = DateTimeOffset.MinValue;
+    private ScrollViewer? imagesScrollViewer, videosScrollViewer;
     private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
     private int consecutiveReadFailures;
     private DateTimeOffset lastAutoRescanAt = DateTimeOffset.MinValue;
@@ -62,7 +70,7 @@ public sealed partial class MainWindow : Window
     private readonly List<VideoItem> cachedThumbnails = [];
     private string thumbnailPath = "";
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".wmv", ".avi", ".webm"];
-    private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800, MaxCachedThumbnails = 36;
+    private const int DefaultWindowWidth = 1160, DefaultWindowHeight = 800, MaxCachedThumbnails = 96;
     private const int MinWindowWidth = 760, MinWindowHeight = 560;
     public string VersionLabel => CoreClient.ExpectedVersion;
 
@@ -74,8 +82,12 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.DragOverEvent, new DragEventHandler(Window_DragOver), handledEventsToo: true);
         Root.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(Window_DragLeave), handledEventsToo: true);
         Root.AddHandler(UIElement.DropEvent, new DragEventHandler(Window_Drop), handledEventsToo: true);
+        CurrentVolumeSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CurrentVolumeSlider_PointerPressed), handledEventsToo: true);
+        CurrentVolumeSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CurrentVolumeSlider_PointerReleased), handledEventsToo: true);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
+        if (AppWindowTitleBar.IsCustomizationSupported())
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         Root.ActualThemeChanged += (_, _) => UpdateCaptionColors();
         UpdateCaptionColors();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -86,11 +98,8 @@ public sealed partial class MainWindow : Window
         var height = Math.Min((int)Math.Round(DefaultWindowHeight * scale), Math.Max(360, area.Height - margin));
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
             presenter.IsMaximizable = true;
-            presenter.PreferredMinimumWidth = Math.Min((int)Math.Round(MinWindowWidth * scale), area.Width);
-            presenter.PreferredMinimumHeight = Math.Min((int)Math.Round(MinWindowHeight * scale), area.Height);
-        }
+        UpdateWindowMinSize();
         AppWindow.Changed += Window_Changed;
         Activated += Window_Activated;
         core = new CoreClient(test?.DataDirectory);
@@ -101,7 +110,16 @@ public sealed partial class MainWindow : Window
         EmptyFoldersList.ItemsSource = emptyFolderSources;
         ExcludedWallpapersList.ItemsSource = excludedSources;
         timer.Tick += async (_, _) => await RefreshAsync();
-        volumeCommitTimer.Tick += async (_, _) => { volumeCommitTimer.Stop(); await CommitPendingVolumeAsync(finalCommit: false); };
+        volumeCommitTimer.Tick += (_, _) =>
+        {
+            volumeCommitTimer.Stop();
+            RequestVolumeCommit(finalCommit: !volumePointerDown);
+        };
+        dragLeaveTimer.Tick += (_, _) =>
+        {
+            dragLeaveTimer.Stop();
+            if (!closing) DropOverlay.Visibility = Visibility.Collapsed;
+        };
         importDismissTimer.Tick += (_, _) =>
         {
             importDismissTimer.Stop();
@@ -109,6 +127,12 @@ public sealed partial class MainWindow : Window
         };
         if (test?.PackageOnly != true) Root.Loaded += async (_, _) =>
         {
+            if (!xamlRootSubscribed && Root.XamlRoot is not null)
+            {
+                xamlRootSubscribed = true;
+                Root.XamlRoot.Changed += (_, _) => UpdateWindowMinSize(force: true);
+            }
+            UpdateWindowMinSize(force: true);
             if (test is not null) { Title = "WinWallpaper · 界面测试"; await RunUiTestsAsync(test); }
             else
             {
@@ -129,6 +153,7 @@ public sealed partial class MainWindow : Window
             pausedByMinimize = false;
             timer.Stop();
             volumeCommitTimer.Stop();
+            dragLeaveTimer.Stop();
             importDismissTimer.Stop();
             thumbnailLifetime.Cancel();
             Application.Current.Exit();
@@ -164,9 +189,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void UpdateWindowMinSize(bool force = false)
+    {
+        if (closing || IsWindowMinimized() || AppWindow.Presenter is not OverlappedPresenter presenter) return;
+        var now = DateTimeOffset.UtcNow;
+        if (!force && now - lastMinSizeCheckAt < TimeSpan.FromMilliseconds(200)) return;
+        lastMinSizeCheckAt = now;
+        var scale = Root.XamlRoot?.RasterizationScale is > 0 and var xamlScale
+            ? xamlScale
+            : ShellHelpers.GetWindowScale(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var minWidth = Math.Min((int)Math.Round(MinWindowWidth * scale), area.Width);
+        var minHeight = Math.Min((int)Math.Round(MinWindowHeight * scale), area.Height);
+        if (presenter.PreferredMinimumWidth != minWidth) presenter.PreferredMinimumWidth = minWidth;
+        if (presenter.PreferredMinimumHeight != minHeight) presenter.PreferredMinimumHeight = minHeight;
+    }
+
     private void Window_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
-        if (closing || isTest || (!args.DidPresenterChange && !args.DidSizeChange && !args.DidVisibilityChange)) return;
+        if (closing) return;
+        if (args.DidPositionChange || args.DidSizeChange)
+            UpdateWindowMinSize(force: false);
+        if (isTest || (!args.DidPresenterChange && !args.DidSizeChange && !args.DidVisibilityChange)) return;
         var wasPaused = pausedByMinimize;
         SyncPollingTimer();
         if (wasPaused && !pausedByMinimize && !coreDisconnected) _ = RefreshAsync();
@@ -174,7 +218,20 @@ public sealed partial class MainWindow : Window
 
     private void Window_Activated(object sender, WindowActivatedEventArgs args)
     {
-        if (closing || isTest || args.WindowActivationState == WindowActivationState.Deactivated) return;
+        if (closing) return;
+        if (args.WindowActivationState == WindowActivationState.Deactivated)
+        {
+            dragLeaveTimer.Stop();
+            if (DropOverlay.Visibility == Visibility.Visible) DropOverlay.Visibility = Visibility.Collapsed;
+            if (volumePointerDown)
+            {
+                volumePointerDown = false;
+                volumeCommitTimer.Stop();
+                RequestVolumeCommit(finalCommit: true);
+            }
+            return;
+        }
+        if (isTest) return;
         var wasPaused = pausedByMinimize;
         SyncPollingTimer();
         if (!coreDisconnected)
@@ -275,7 +332,9 @@ public sealed partial class MainWindow : Window
             var hasPendingWallpaper = next.PendingVideo.Length != 0;
             var displayedWallpaper = hasPendingWallpaper ? next.PendingVideo : next.Active;
             CurrentTitle.Text = displayedWallpaper.Length == 0 ? "还没有设置壁纸" : Path.GetFileNameWithoutExtension(displayedWallpaper);
+            ToolTipService.SetToolTip(CurrentTitle, displayedWallpaper.Length == 0 ? null : Path.GetFileName(displayedWallpaper));
             PlaybackStatus.Text = hasPendingWallpaper && next.ResourcesReleased ? $"等待应用 · {next.Status}" : next.Status;
+            ToolTipService.SetToolTip(PlaybackStatus, PlaybackStatus.Text);
             bool displayingImage = VideoItem.IsImagePath(displayedWallpaper);
             bool hasWallpaper = displayedWallpaper.Length > 0;
             PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
@@ -285,12 +344,22 @@ public sealed partial class MainWindow : Window
             CurrentVolumePanel.Visibility = hasWallpaper && !displayingImage ? Visibility.Visible : Visibility.Collapsed;
             CurrentMuteButton.IsEnabled = next.Running && hasWallpaper && !displayingImage;
             CurrentVolumeSlider.IsEnabled = next.Running && hasWallpaper && !displayingImage;
-            if (!draggingVolume && !volumeCommitInFlight &&
+            if (volumeDragActive && !string.Equals(pendingVolumePath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
+            {
+                volumeCommitTimer.Stop();
+                volumeDragActive = false;
+                volumePointerDown = false;
+                volumeCommitPending = false;
+                volumeFinalCommitRequested = false;
+                pendingVolumePath = "";
+            }
+            if (!volumeDragActive && !volumeCommitRunning &&
                 DateTimeOffset.UtcNow - lastVolumeInputAt >= VolumeSyncGrace)
             {
                 var volume = Math.Clamp(next.Volume, 0, 100);
                 CurrentVolumeSlider.Value = volume;
-                UpdateVolumeReadout(next.Muted || next.MutedByOtherAudio, volume);
+                UpdateVolumeReadout(next.Muted || next.MutedByOtherAudio, volume,
+                    mutedByOtherAudio: next.MutedByOtherAudio && !next.Muted && volume > 0);
             }
             CurrentPlaceholder.Glyph = displayingImage ? "\uEB9F" : "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
@@ -304,11 +373,13 @@ public sealed partial class MainWindow : Window
             if (next.LibraryTruncated > 0)
             {
                 LibraryTruncatedBanner.Text = $"已达 {CoreClient.MaxVideos} 项上限，另有 {next.LibraryTruncated} 个文件夹壁纸未加载";
+                ToolTipService.SetToolTip(LibraryTruncatedBanner, LibraryTruncatedBanner.Text);
                 LibraryTruncatedBanner.Visibility = Visibility.Visible;
             }
             else
             {
                 LibraryTruncatedBanner.Visibility = Visibility.Collapsed;
+                ToolTipService.SetToolTip(LibraryTruncatedBanner, null);
             }
             if (next.Error != previous.Error || next.ErrorVideo != previous.ErrorVideo || next.ErrorVideoMissing != previous.ErrorVideoMissing)
             {
@@ -316,10 +387,14 @@ public sealed partial class MainWindow : Window
                 if (next.Error.Length > 0) ShowCoreError(next);
                 else if (showingCoreError) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
             }
-            var (libraryChanged, preferencesChanged) = UpdateLibraryItems(next);
+            var (libraryChanged, preferencesChanged) = UpdateLibraryItems(next, previous);
             if (libraryChanged || (preferencesChanged && FilterSelector.SelectedIndex is 3 or 4)) UpdateLibraryView();
             else UpdateApplyButton();
-            UpdateSourcesView(next);
+            if (SourcesChanged(lastSourcesState, next))
+            {
+                lastSourcesState = next;
+                UpdateSourcesView(next);
+            }
             RepairPathsButton.IsEnabled = !repairingPaths &&
                 (next.StandaloneFiles.Length > 0 || next.Videos.Length > 0 || next.Folders.Length > 0);
             if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
@@ -334,27 +409,42 @@ public sealed partial class MainWindow : Window
         SyncPollingTimer();
     }
 
-    private (bool LibraryChanged, bool PreferencesChanged) UpdateLibraryItems(CoreState next)
+    private (bool LibraryChanged, bool PreferencesChanged) UpdateLibraryItems(CoreState next, CoreState previous)
     {
-        var changed = false;
-        var prefsChanged = false;
-        if (library.Count != next.Videos.Length ||
-            !library.Select(item => item.Path).SequenceEqual(next.Videos, StringComparer.OrdinalIgnoreCase))
+        var changed = library.Count != next.Videos.Length;
+        if (!changed)
         {
-            var existing = library.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < library.Count; ++i)
+            {
+                if (!string.Equals(library[i].Path, next.Videos[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        var prefsChanged = false;
+        if (changed)
+        {
+            var existing = new Dictionary<string, VideoItem>(library.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in library) existing[item.Path] = item;
             library.Clear();
             foreach (var path in next.Videos)
                 library.Add(existing.GetValueOrDefault(path) ?? new VideoItem(path));
             var activeItems = library.ToHashSet();
             cachedThumbnails.RemoveAll(item => !activeItems.Contains(item));
-            changed = true;
         }
-        Dictionary<string, bool>? standaloneAvailability = null;
-        if (next.StandaloneFiles.Length > 0 && next.StandaloneFileStates.Length == next.StandaloneFiles.Length)
+        if (next.StandaloneFiles.Length == 0 || next.StandaloneFileStates.Length != next.StandaloneFiles.Length)
         {
-            standaloneAvailability = new Dictionary<string, bool>(next.StandaloneFiles.Length, StringComparer.OrdinalIgnoreCase);
+            standaloneAvailabilityCache = null;
+        }
+        else if (standaloneAvailabilityCache is null ||
+            !SameStringArray(previous.StandaloneFiles, next.StandaloneFiles) ||
+            !previous.StandaloneFileStates.SequenceEqual(next.StandaloneFileStates))
+        {
+            standaloneAvailabilityCache = new Dictionary<string, bool>(next.StandaloneFiles.Length, StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < next.StandaloneFiles.Length; ++i)
-                standaloneAvailability[next.StandaloneFiles[i]] = next.StandaloneFileStates[i];
+                standaloneAvailabilityCache[next.StandaloneFiles[i]] = next.StandaloneFileStates[i];
         }
         var settings = next.VideoSettings;
         for (var index = 0; index < library.Count; ++index)
@@ -364,7 +454,7 @@ public sealed partial class MainWindow : Window
             var prevVolume = item.Volume;
             var prevMissing = item.IsMissing;
             item.SetPreferences(index < settings.Length ? settings[index] : new WallpaperPreferences());
-            if (standaloneAvailability is not null && standaloneAvailability.TryGetValue(item.Path, out var available))
+            if (standaloneAvailabilityCache is not null && standaloneAvailabilityCache.TryGetValue(item.Path, out var available))
                 item.ApplyKnownAvailability(available);
             if (prevMuted != item.Muted || prevVolume != item.Volume || prevMissing != item.IsMissing)
                 prefsChanged = true;
@@ -374,6 +464,24 @@ public sealed partial class MainWindow : Window
             item.SetPending(isPending, next.ResourcesReleased);
         }
         return (changed, prefsChanged);
+    }
+
+    private static bool SameStringArray(string[] left, string[] right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Length != right.Length) return false;
+        for (var i = 0; i < left.Length; ++i)
+            if (!string.Equals(left[i], right[i], StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static bool SourcesChanged(CoreState? previous, CoreState next)
+    {
+        if (previous is null) return true;
+        return !previous.Folders.SequenceEqual(next.Folders) ||
+            !SameStringArray(previous.StandaloneFiles, next.StandaloneFiles) ||
+            !previous.StandaloneFileStates.SequenceEqual(next.StandaloneFileStates) ||
+            !SameStringArray(previous.Excluded, next.Excluded);
     }
 
     private void UpdateSourcesView(CoreState next)
@@ -441,10 +549,10 @@ public sealed partial class MainWindow : Window
                 Detail = Path.GetFileName(excludedPath)
             });
         }
-        ReplaceCollection(imageSources, nextImageSources);
-        ReplaceCollection(videoSources, nextVideoSources);
-        ReplaceCollection(emptyFolderSources, nextEmptyFolders);
-        ReplaceCollection(excludedSources, nextExcluded);
+        SyncValueCollection(imageSources, nextImageSources);
+        SyncValueCollection(videoSources, nextVideoSources);
+        SyncValueCollection(emptyFolderSources, nextEmptyFolders);
+        SyncValueCollection(excludedSources, nextExcluded);
         ImageSourceCount.Text = $"{imageSources.Count} 项";
         VideoSourceCount.Text = $"{videoSources.Count} 项";
         ImageSourcesEmptyState.Visibility = imageSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -455,11 +563,38 @@ public sealed partial class MainWindow : Window
         ExcludedCount.Text = $"{excludedSources.Count} 项";
     }
 
-    private static void ReplaceCollection<T>(ObservableCollection<T> target, List<T> source)
+    internal static void SyncValueCollection<T>(ObservableCollection<T> target, IReadOnlyList<T> source)
     {
         if (target.Count == source.Count && target.SequenceEqual(source)) return;
-        target.Clear();
-        foreach (var item in source) target.Add(item);
+        if (source.Count == 0)
+        {
+            if (target.Count > 0) target.Clear();
+            return;
+        }
+        if (target.Count == 0)
+        {
+            for (var i = 0; i < source.Count; ++i) target.Add(source[i]);
+            return;
+        }
+        var comparer = EqualityComparer<T>.Default;
+        var retained = new HashSet<T>(source, comparer);
+        for (var i = target.Count - 1; i >= 0; --i)
+        {
+            if (!retained.Contains(target[i])) target.RemoveAt(i);
+        }
+        for (var i = 0; i < source.Count; ++i)
+        {
+            var expected = source[i];
+            if (i < target.Count && comparer.Equals(target[i], expected)) continue;
+            var existingIndex = -1;
+            for (var j = i + 1; j < target.Count; ++j)
+            {
+                if (comparer.Equals(target[j], expected)) { existingIndex = j; break; }
+            }
+            if (existingIndex > i) target.Move(existingIndex, i);
+            else target.Insert(i, expected);
+        }
+        while (target.Count > source.Count) target.RemoveAt(target.Count - 1);
     }
 
     private void UpdateLibraryView()
@@ -493,12 +628,14 @@ public sealed partial class MainWindow : Window
         if (!showImages) ImagesGrid.SelectedItem = null;
         if (!showVideos) VideosGrid.SelectedItem = null;
 
-        UpdateLibrarySection(ImagesGrid, images, matchingImages, ImagesEmptyState, ImagesRow,
+        UpdateLibrarySection(ImagesGrid, images, matchingImages, ImagesEmptyState,
             !filtering ? "尚未导入图片" : filterIndex == 4 ? "没有缺失的图片" : "没有匹配的图片");
-        UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState, VideosRow,
+        UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState,
             !filtering ? "尚未导入视频" : filterIndex == 3 ? "没有开启声音的视频" : filterIndex == 4 ? "没有缺失的视频" : "没有匹配的视频");
         ImageCount.Text = !filtering ? $"{images.Count} 张图片" : $"{images.Count} / {totalImages} 张图片";
         VideoCount.Text = !filtering ? $"{videos.Count} 个视频" : $"{videos.Count} / {totalVideos} 个视频";
+        UpdateWallpaperGridLayout(ImagesGrid);
+        UpdateWallpaperGridLayout(VideosGrid);
         UpdateSectionHeights();
         UpdateApplyButton();
         if (sortIndex is 2 or 3 || filterIndex == 4)
@@ -575,9 +712,153 @@ public sealed partial class MainWindow : Window
         _ = LoadThumbnailsAsync();
     }
 
+    internal static bool ShouldUseCompactCurrentCard(double width, bool currentlyCompact)
+    {
+        if (double.IsNaN(width) || width <= 0) return currentlyCompact;
+        return currentlyCompact ? width < 700.0 : width < 660.0;
+    }
+
+    internal static (int Columns, double ItemWidth) CalculateWallpaperGridMetrics(double availableWidth)
+    {
+        if (double.IsNaN(availableWidth) || availableWidth <= 0)
+            return (3, 254.0);
+        const double gap = 12.0;
+        const double minSlotWidth = 220.0;
+        var usable = availableWidth + gap;
+        var columns = Math.Max(1, (int)Math.Floor(usable / minSlotWidth));
+        var slotWidth = Math.Floor((usable - 1.0) / columns);
+        return (columns, Math.Max(180.0 + gap, slotWidth));
+    }
+
+    private void CurrentWallpaperCard_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (closing) return;
+        var wantCompact = ShouldUseCompactCurrentCard(args.NewSize.Width, compactCurrentCard);
+        if (wantCompact == compactCurrentCard) return;
+        compactCurrentCard = wantCompact;
+        if (compactCurrentCard)
+        {
+            CurrentCardGrid.ColumnSpacing = 16;
+            CurrentCardGrid.RowSpacing = 12;
+            CurrentThumbColumn.Width = new GridLength(128);
+            CurrentThumbFrame.Height = 72;
+            Grid.SetColumn(CurrentInfoPanel, 1);
+            Grid.SetColumnSpan(CurrentInfoPanel, 2);
+            Grid.SetRow(CurrentControlsPanel, 1);
+            Grid.SetColumn(CurrentControlsPanel, 0);
+            Grid.SetColumnSpan(CurrentControlsPanel, 3);
+            CurrentControlsPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+            CurrentButtonsColumn.Width = new GridLength(1, GridUnitType.Star);
+            CurrentVolumeColumn.Width = GridLength.Auto;
+            Grid.SetRow(CurrentActionButtons, 0);
+            Grid.SetColumn(CurrentActionButtons, 0);
+            CurrentActionButtons.HorizontalAlignment = HorizontalAlignment.Left;
+            Grid.SetRow(CurrentVolumePanel, 0);
+            Grid.SetColumn(CurrentVolumePanel, 1);
+            CurrentVolumePanel.Margin = new Thickness(12, 0, 0, 0);
+            CurrentVolumePanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        else
+        {
+            CurrentCardGrid.ColumnSpacing = 20;
+            CurrentCardGrid.RowSpacing = 0;
+            CurrentThumbColumn.Width = new GridLength(160);
+            CurrentThumbFrame.Height = 90;
+            Grid.SetColumn(CurrentInfoPanel, 1);
+            Grid.SetColumnSpan(CurrentInfoPanel, 1);
+            Grid.SetRow(CurrentControlsPanel, 0);
+            Grid.SetColumn(CurrentControlsPanel, 2);
+            Grid.SetColumnSpan(CurrentControlsPanel, 1);
+            CurrentControlsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            CurrentButtonsColumn.Width = GridLength.Auto;
+            CurrentVolumeColumn.Width = GridLength.Auto;
+            Grid.SetRow(CurrentActionButtons, 0);
+            Grid.SetColumn(CurrentActionButtons, 0);
+            CurrentActionButtons.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetRow(CurrentVolumePanel, 1);
+            Grid.SetColumn(CurrentVolumePanel, 0);
+            CurrentVolumePanel.Margin = new Thickness(0, 8, 0, 0);
+            CurrentVolumePanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+    }
+
     private void LibrarySectionsGrid_SizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (!closing) UpdateSectionHeights();
+        if (closing) return;
+        UpdateWallpaperGridLayout(ImagesGrid);
+        UpdateWallpaperGridLayout(VideosGrid);
+        UpdateSectionHeights();
+    }
+
+    private void WallpaperGrid_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (closing || sender is not GridView grid) return;
+        AttachGridScrollViewer(grid);
+        UpdateWallpaperGridLayout(grid);
+    }
+
+    private void UpdateWallpaperGridLayout(GridView grid)
+    {
+        if (grid.Visibility != Visibility.Visible || grid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
+        var scroller = Equals(grid, ImagesGrid) ? imagesScrollViewer : videosScrollViewer;
+        var viewportWidth = scroller is { ViewportWidth: > 0 } ? scroller.ViewportWidth : grid.ActualWidth;
+        if (viewportWidth <= 0) viewportWidth = LibrarySectionsGrid.ActualWidth;
+        if (viewportWidth <= 0) return;
+        var (columns, itemWidth) = CalculateWallpaperGridMetrics(viewportWidth);
+        if (double.IsNaN(panel.ItemWidth) || Math.Abs(panel.ItemWidth - itemWidth) > 0.5)
+            panel.ItemWidth = itemWidth;
+        if (panel.MaximumRowsOrColumns != columns)
+            panel.MaximumRowsOrColumns = columns;
+    }
+
+    private void AttachGridScrollViewer(GridView grid)
+    {
+        var isImages = Equals(grid, ImagesGrid);
+        if ((isImages ? imagesScrollViewer : videosScrollViewer) is not null) return;
+        var scroller = FindDescendant<ScrollViewer>(grid);
+        if (scroller is null) return;
+        if (isImages) imagesScrollViewer = scroller;
+        else videosScrollViewer = scroller;
+        scroller.SizeChanged += (_, _) =>
+        {
+            if (!closing) UpdateWallpaperGridLayout(grid);
+        };
+        scroller.ViewChanged += (_, args) =>
+        {
+            if (closing || args.IsIntermediate || LibraryPage.Visibility != Visibility.Visible) return;
+            QueueVisibleUnloadedThumbnails(grid, isImages ? images : videos);
+        };
+    }
+
+    private void QueueVisibleUnloadedThumbnails(GridView grid, ObservableCollection<VideoItem> items)
+    {
+        if (grid.Visibility != Visibility.Visible || grid.ItemsPanelRoot is not ItemsWrapGrid panel || panel.FirstVisibleIndex < 0)
+            return;
+        for (var index = panel.FirstVisibleIndex; index <= panel.LastVisibleIndex && index < items.Count; ++index)
+        {
+            var item = items[index];
+            if (item.Thumbnail is null && grid.ContainerFromIndex(index) is SelectorItem container)
+                _ = LoadItemThumbnailAsync(item, container);
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static void SetRowHeight(RowDefinition row, GridLength target)
+    {
+        if (row.Height.GridUnitType != target.GridUnitType || Math.Abs(row.Height.Value - target.Value) > 0.5)
+            row.Height = target;
     }
 
     private void UpdateSectionHeights()
@@ -588,50 +869,50 @@ public sealed partial class MainWindow : Window
         var hasVideos = showVideos && videos.Count > 0;
         if (!showImages)
         {
-            ImagesRow.Height = GridLength.Auto;
-            VideosRow.Height = new GridLength(1, GridUnitType.Star);
+            SetRowHeight(ImagesRow, GridLength.Auto);
+            SetRowHeight(VideosRow, new GridLength(1, GridUnitType.Star));
             return;
         }
         if (!showVideos)
         {
-            ImagesRow.Height = new GridLength(1, GridUnitType.Star);
-            VideosRow.Height = GridLength.Auto;
+            SetRowHeight(ImagesRow, new GridLength(1, GridUnitType.Star));
+            SetRowHeight(VideosRow, GridLength.Auto);
             return;
         }
         if (!hasImages || !hasVideos)
         {
-            ImagesRow.Height = hasImages ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-            VideosRow.Height = hasVideos ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            SetRowHeight(ImagesRow, hasImages ? new GridLength(1, GridUnitType.Star) : GridLength.Auto);
+            SetRowHeight(VideosRow, hasVideos ? new GridLength(1, GridUnitType.Star) : GridLength.Auto);
             return;
         }
         var width = LibrarySectionsGrid.ActualWidth;
         var height = LibrarySectionsGrid.ActualHeight;
-        const double cardWidth = 254.0;
-        const double singleRowHeight = 256.0;
-        var columns = width > 0 ? Math.Max(1, (int)Math.Floor((width + 12) / cardWidth)) : 3;
+        const double singleRowHeight = 252.0;
+        var (columns, _) = CalculateWallpaperGridMetrics(width);
         var imageRows = (int)Math.Ceiling((double)images.Count / columns);
         var videoRows = (int)Math.Ceiling((double)videos.Count / columns);
-        if (height >= 460)
+        if (height >= 420)
         {
+            var fixedRow = height >= 500 ? singleRowHeight : Math.Min(singleRowHeight, Math.Max(212.0, height * 0.48));
             if (imageRows == 1 && videoRows > 1)
             {
-                ImagesRow.Height = new GridLength(Math.Min(singleRowHeight, height * 0.45));
-                VideosRow.Height = new GridLength(1, GridUnitType.Star);
+                SetRowHeight(ImagesRow, new GridLength(fixedRow));
+                SetRowHeight(VideosRow, new GridLength(1, GridUnitType.Star));
                 return;
             }
             if (videoRows == 1 && imageRows > 1)
             {
-                ImagesRow.Height = new GridLength(1, GridUnitType.Star);
-                VideosRow.Height = new GridLength(Math.Min(singleRowHeight, height * 0.45));
+                SetRowHeight(ImagesRow, new GridLength(1, GridUnitType.Star));
+                SetRowHeight(VideosRow, new GridLength(fixedRow));
                 return;
             }
         }
-        ImagesRow.Height = new GridLength(Math.Clamp(imageRows, 1, 3), GridUnitType.Star);
-        VideosRow.Height = new GridLength(Math.Clamp(videoRows, 1, 3), GridUnitType.Star);
+        SetRowHeight(ImagesRow, new GridLength(Math.Clamp(imageRows, 1, 2), GridUnitType.Star));
+        SetRowHeight(VideosRow, new GridLength(Math.Clamp(videoRows, 1, 2), GridUnitType.Star));
     }
 
     private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
-        List<VideoItem> matches, TextBlock emptyState, RowDefinition row, string emptyMessage)
+        List<VideoItem> matches, TextBlock emptyState, string emptyMessage)
     {
         if (!items.SequenceEqual(matches))
         {
@@ -644,7 +925,6 @@ public sealed partial class MainWindow : Window
         emptyState.Text = emptyMessage;
         emptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         grid.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
-        row.Height = isEmpty ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
     }
 
     internal static void SyncCollection<T>(ObservableCollection<T> items, IReadOnlyList<T> matches) where T : class
@@ -681,6 +961,7 @@ public sealed partial class MainWindow : Window
         updating = true;
         try { UpdateLibraryView(); }
         finally { updating = wasUpdating; }
+        _ = LoadThumbnailsAsync();
     }
 
     private void SearchAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -720,7 +1001,15 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void WallpaperGrid_Loaded(object sender, RoutedEventArgs args) => _ = LoadThumbnailsAsync();
+    private void WallpaperGrid_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is GridView grid)
+        {
+            AttachGridScrollViewer(grid);
+            UpdateWallpaperGridLayout(grid);
+        }
+        _ = LoadThumbnailsAsync();
+    }
 
     private void WallpaperGrid_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
@@ -997,14 +1286,19 @@ public sealed partial class MainWindow : Window
             }
         }
         catch (Exception) { /* The file may have unreadable metadata. */ }
-        if (closing) return;
-        await new ContentDialog
+        if (closing || dialogOpen) return;
+        dialogOpen = true;
+        try
         {
-            XamlRoot = Root.XamlRoot,
-            Title = Path.GetFileName(video),
-            Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
-            CloseButtonText = "关闭"
-        }.ShowAsync();
+            await new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = Path.GetFileName(video),
+                Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+                CloseButtonText = "关闭"
+            }.ShowAsync();
+        }
+        finally { dialogOpen = false; }
     }
 
     private async void ErrorAction_Click(object sender, RoutedEventArgs args)
@@ -1136,19 +1430,33 @@ public sealed partial class MainWindow : Window
     private void Window_DragOver(object sender, DragEventArgs args)
     {
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        dragLeaveTimer.Stop();
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = "导入壁纸或文件夹";
-        DropOverlay.Visibility = Visibility.Visible;
+        if (DropOverlay.Visibility != Visibility.Visible)
+            DropOverlay.Visibility = Visibility.Visible;
         args.Handled = true;
     }
 
     private void Window_DragLeave(object sender, DragEventArgs args)
     {
-        DropOverlay.Visibility = Visibility.Collapsed;
+        if (DropOverlay.Visibility != Visibility.Visible) return;
+        var pos = args.GetPosition(Root);
+        if (pos.X <= 2 || pos.Y <= 2 || pos.X >= Root.ActualWidth - 2 || pos.Y >= Root.ActualHeight - 2)
+        {
+            dragLeaveTimer.Stop();
+            DropOverlay.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            dragLeaveTimer.Stop();
+            dragLeaveTimer.Start();
+        }
     }
 
     private async void Window_Drop(object sender, DragEventArgs args)
     {
+        dragLeaveTimer.Stop();
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.Handled = true;
@@ -1320,17 +1628,22 @@ public sealed partial class MainWindow : Window
         var wasActive = string.Equals(state.Active, savedPath, StringComparison.OrdinalIgnoreCase);
         await SendAsync("remove", savedPath);
         if (closing) return;
+        var wasExcluded = state.Excluded.Contains(savedPath, StringComparer.OrdinalIgnoreCase);
         var title = wasActive ? $"已移除当前壁纸「{item.Name}」" : $"已从壁纸库移除「{item.Name}」";
         ShowImportMessage(title, "不会删除原文件。", InfoBarSeverity.Informational,
             autoClose: true, seconds: 8, actionText: "撤销",
-            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, savedSpeed, wasActive));
+            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, savedSpeed, wasActive, wasExcluded));
     }
 
-    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, int speed, bool wasActive)
+    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, int speed, bool wasActive, bool wasExcluded)
     {
         try
         {
-            ApplyState(await core.SendAsync("import", path));
+            var wasEmpty = state.Videos.Length == 0;
+            if (wasExcluded)
+                ApplyState(await core.SendAsync("restore-excluded", path));
+            else
+                ApplyState(await core.SendAsync("import", path));
             if (fit != 0) ApplyState(await core.SendAsync("video-fit", path, fit.ToString()));
             if (!VideoItem.IsImagePath(path))
             {
@@ -1339,7 +1652,16 @@ public sealed partial class MainWindow : Window
                 if (speed != 100)
                     ApplyState(await core.SendAsync("video-speed", path, speed.ToString()));
             }
-            if (wasActive) ApplyState(await core.SendAsync("apply", path));
+            if (wasActive)
+            {
+                if (!string.Equals(DisplayedWallpaperPath, path, StringComparison.OrdinalIgnoreCase))
+                    ApplyState(await core.SendAsync("apply", path));
+            }
+            else if (wasEmpty && !wasExcluded &&
+                string.Equals(DisplayedWallpaperPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyState(await core.SendAsync("stop"));
+            }
         }
         catch (CoreCommandException error) { ApplyState(error.State); ShowCoreError(error.State, error.Message); }
         catch (Exception error) { ShowError(error.Message); }
@@ -1428,17 +1750,34 @@ public sealed partial class MainWindow : Window
     private async void Pause_Click(object sender, RoutedEventArgs args) => await SendAsync(state.ManualPaused ? "resume" : "pause");
     private async void Stop_Click(object sender, RoutedEventArgs args) => await SendAsync("stop");
     private string DisplayedWallpaperPath => state.PendingVideo.Length != 0 ? state.PendingVideo : state.Active;
-    private void UpdateVolumeReadout(bool muted, int volume)
+    private void UpdateVolumeReadout(bool muted, int volume, bool mutedByOtherAudio = false)
     {
         CurrentVolumeLabel.Text = $"{volume}%";
         CurrentMuteIcon.Glyph = muted || volume == 0 ? "\uE74F" : "\uE995";
+        var tooltip = mutedByOtherAudio
+            ? "已因其他应用发声自动静音（点击改为手动静音）"
+            : muted || volume == 0 ? "恢复声音" : "静音播放";
+        ToolTipService.SetToolTip(CurrentMuteButton, tooltip);
     }
+
+    internal static bool ShouldDeferVolumeCommit(bool pointerDown, bool currentMuted, int currentVolume, int targetVolume)
+    {
+        if (!pointerDown) return false;
+        var currentAudioEnabled = !currentMuted && currentVolume > 0;
+        var targetAudioEnabled = targetVolume > 0;
+        return currentAudioEnabled != targetAudioEnabled;
+    }
+
     private async void CurrentMute_Click(object sender, RoutedEventArgs args)
     {
         var path = DisplayedWallpaperPath;
         if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
         volumeCommitTimer.Stop();
-        draggingVolume = false;
+        volumeDragActive = false;
+        volumePointerDown = false;
+        volumeCommitPending = false;
+        volumeFinalCommitRequested = false;
+        pendingVolumePath = "";
         lastVolumeInputAt = DateTimeOffset.MinValue;
         if (state.Muted || state.Volume == 0)
         {
@@ -1450,13 +1789,24 @@ public sealed partial class MainWindow : Window
             await SendAsync("video-mute", path, "1");
         }
     }
+    private void CurrentVolumeSlider_PointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (!closing) volumePointerDown = true;
+    }
+    private void CurrentVolumeSlider_PointerReleased(object sender, PointerRoutedEventArgs args)
+    {
+        volumePointerDown = false;
+        volumeCommitTimer.Stop();
+        RequestVolumeCommit(finalCommit: true);
+    }
     private void CurrentVolumeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)
     {
         if (updating || closing || CurrentVolumeLabel is null) return;
         var path = DisplayedWallpaperPath;
         if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
         var volume = Math.Clamp((int)Math.Round(args.NewValue), 0, 100);
-        draggingVolume = true;
+        volumeDragActive = true;
+        volumeFinalCommitRequested = false;
         lastVolumeInputAt = DateTimeOffset.UtcNow;
         pendingVolumePath = path;
         pendingVolumeValue = volume;
@@ -1464,44 +1814,56 @@ public sealed partial class MainWindow : Window
         volumeCommitTimer.Stop();
         volumeCommitTimer.Start();
     }
-    private async void CurrentVolumeSlider_PointerCaptureLost(object sender, PointerRoutedEventArgs args)
+    private void CurrentVolumeSlider_PointerCaptureLost(object sender, PointerRoutedEventArgs args)
     {
+        volumePointerDown = false;
         volumeCommitTimer.Stop();
-        await CommitPendingVolumeAsync(finalCommit: true);
+        RequestVolumeCommit(finalCommit: true);
     }
-    private async void CurrentVolumeSlider_KeyUp(object sender, KeyRoutedEventArgs args)
+    private void CurrentVolumeSlider_KeyUp(object sender, KeyRoutedEventArgs args)
     {
+        volumePointerDown = false;
         volumeCommitTimer.Stop();
-        await CommitPendingVolumeAsync(finalCommit: true);
+        RequestVolumeCommit(finalCommit: true);
     }
-    private async Task CommitPendingVolumeAsync(bool finalCommit)
+    private void RequestVolumeCommit(bool finalCommit)
     {
-        if (!draggingVolume) return;
-        var path = pendingVolumePath;
-        var volume = pendingVolumeValue;
-        var commitAt = lastVolumeInputAt;
-        if (finalCommit)
-        {
-            draggingVolume = false;
-            pendingVolumePath = "";
-        }
-        if (closing || path.Length == 0 || VideoItem.IsImagePath(path)) return;
-        var targetMuted = volume > 0 ? false : state.Muted;
-        if (volume == state.Volume && targetMuted == state.Muted) return;
-        volumeCommitInFlight = true;
+        if (!volumeDragActive) return;
+        if (finalCommit) volumeFinalCommitRequested = true;
+        volumeCommitPending = true;
+        if (!volumeCommitRunning) _ = ProcessVolumeCommitQueueAsync();
+    }
+    private async Task ProcessVolumeCommitQueueAsync()
+    {
+        volumeCommitRunning = true;
         try
         {
-            await SendAsync("video-audio", path, targetMuted ? "1" : "0", volume.ToString());
-        }
-        finally
-        {
-            volumeCommitInFlight = false;
-            if (!finalCommit && lastVolumeInputAt == commitAt)
+            while (volumeCommitPending && !closing)
             {
-                draggingVolume = false;
-                pendingVolumePath = "";
+                volumeCommitPending = false;
+                var isFinal = volumeFinalCommitRequested && !volumePointerDown;
+                var path = pendingVolumePath;
+                var volume = pendingVolumeValue;
+                var inputAt = lastVolumeInputAt;
+                if (path.Length == 0 || VideoItem.IsImagePath(path))
+                {
+                    if (isFinal) { volumeDragActive = false; volumeFinalCommitRequested = false; pendingVolumePath = ""; }
+                    continue;
+                }
+                if (ShouldDeferVolumeCommit(volumePointerDown && !isFinal, state.Muted, state.Volume, volume))
+                    continue;
+                var targetMuted = volume > 0 ? false : state.Muted;
+                if (volume != state.Volume || targetMuted != state.Muted)
+                    await SendAsync("video-audio", path, targetMuted ? "1" : "0", volume.ToString());
+                if (isFinal && lastVolumeInputAt == inputAt && !volumePointerDown && !volumeCommitPending)
+                {
+                    volumeDragActive = false;
+                    volumeFinalCommitRequested = false;
+                    pendingVolumePath = "";
+                }
             }
         }
+        finally { volumeCommitRunning = false; }
     }
     private async void Coverage_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (!updating && CoverageSelector.SelectedIndex >= 0) await SendAsync("coverage", CoverageSelector.SelectedIndex.ToString()); }
     private async void MuteOtherAudio_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute-other-audio", MuteOtherAudioToggle.IsOn ? "1" : "0"); }
