@@ -37,89 +37,86 @@ public sealed partial class MainWindow
             fit.Items.Add(choice);
         }
         menu.Items.Add(fit);
-        if (!video.IsImage)
+        var muted = new ToggleMenuFlyoutItem
         {
-            var muted = new ToggleMenuFlyoutItem
+            Text = "静音播放", IsChecked = video.Muted, Tag = video.Path,
+            Icon = MenuIcon("\uE767"), Template = itemTemplate
+        };
+        muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
+        menu.Items.Add(muted);
+        var volume = new MenuFlyoutSubItem
+        {
+            Text = $"音量（{video.Volume}%）",
+            Icon = MenuIcon(video.Muted || video.Volume == 0 ? "\uE74F" : "\uE995"),
+            Tag = video.Path,
+            Template = subItemTemplate
+        };
+        var volumeGroup = Guid.NewGuid().ToString("N");
+        var presets = new (string Label, int Value)[]
+        {
+            ("100%", 100),
+            ("75%", 75),
+            ("50%", 50),
+            ("25%", 25),
+            ("0%（关闭发声）", 0)
+        };
+        foreach (var (label, value) in presets)
+        {
+            var choice = new RadioMenuFlyoutItem
             {
-                Text = "静音播放", IsChecked = video.Muted, Tag = video.Path,
-                Icon = MenuIcon("\uE767"), Template = itemTemplate
+                Text = label, GroupName = volumeGroup, IsChecked = video.Volume == value,
+                Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
             };
-            muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
-            menu.Items.Add(muted);
-            var volume = new MenuFlyoutSubItem
+            choice.Click += async (sender, _) =>
             {
-                Text = $"音量（{video.Volume}%）",
-                Icon = MenuIcon(video.Muted || video.Volume == 0 ? "\uE74F" : "\uE995"),
-                Tag = video.Path,
-                Template = subItemTemplate
+                if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string level })
+                    await SendAsync("video-volume", path, level);
             };
-            var volumeGroup = Guid.NewGuid().ToString("N");
-            var presets = new (string Label, int Value)[]
-            {
-                ("100%", 100),
-                ("75%", 75),
-                ("50%", 50),
-                ("25%", 25),
-                ("0%（关闭发声）", 0)
-            };
-            foreach (var (label, value) in presets)
-            {
-                var choice = new RadioMenuFlyoutItem
-                {
-                    Text = label, GroupName = volumeGroup, IsChecked = video.Volume == value,
-                    Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
-                };
-                choice.Click += async (sender, _) =>
-                {
-                    if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string level })
-                        await SendAsync("video-volume", path, level);
-                };
-                volume.Items.Add(choice);
-            }
-            volume.Items.Add(new MenuFlyoutSeparator());
-            var customVolume = new MenuFlyoutItem
-            {
-                Text = "自定义音量…",
-                Tag = video.Path,
-                Template = itemTemplate
-            };
-            customVolume.Click += async (_, _) => await ShowVolumeDialogAsync(video);
-            volume.Items.Add(customVolume);
-            menu.Items.Add(volume);
-
-            var speed = new MenuFlyoutSubItem
-            {
-                Text = $"播放倍速（{VideoItem.FormatSpeed(video.Speed)}）",
-                Icon = MenuIcon("\uEC4A"),
-                Tag = video.Path,
-                Template = subItemTemplate
-            };
-            var speedGroup = Guid.NewGuid().ToString("N");
-            var speedPresets = new (string Label, int Value)[]
-            {
-                ("0.5×", 50),
-                ("0.75×", 75),
-                ("1.0×（正常）", 100),
-                ("1.25×", 125),
-                ("1.5×", 150),
-                ("2.0×", 200)
-            };
-            foreach (var (label, value) in speedPresets)
-            {
-                var choice = new RadioMenuFlyoutItem
-                {
-                    Text = label, GroupName = speedGroup, IsChecked = video.Speed == value,
-                    Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
-                };
-                choice.Click += async (sender, _) =>
-                {
-                    if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string rate })
-                        await SendAsync("video-speed", path, rate);
-                };
-                speed.Items.Add(choice);
-            }
-            menu.Items.Add(speed);
+            volume.Items.Add(choice);
         }
+        volume.Items.Add(new MenuFlyoutSeparator());
+        var customVolume = new MenuFlyoutItem
+        {
+            Text = "自定义音量…",
+            Tag = video.Path,
+            Template = itemTemplate
+        };
+        customVolume.Click += async (_, _) => await ShowVolumeDialogAsync(video);
+        volume.Items.Add(customVolume);
+        menu.Items.Add(volume);
+
+        var speed = new MenuFlyoutSubItem
+        {
+            Text = $"播放倍速（{VideoItem.FormatSpeed(video.Speed)}）",
+            Icon = MenuIcon("\uEC4A"),
+            Tag = video.Path,
+            Template = subItemTemplate
+        };
+        var speedGroup = Guid.NewGuid().ToString("N");
+        var speedPresets = new (string Label, int Value)[]
+        {
+            ("0.5×", 50),
+            ("0.75×", 75),
+            ("1.0×（正常）", 100),
+            ("1.25×", 125),
+            ("1.5×", 150),
+            ("2.0×", 200)
+        };
+        foreach (var (label, value) in speedPresets)
+        {
+            var choice = new RadioMenuFlyoutItem
+            {
+                Text = label, GroupName = speedGroup, IsChecked = video.Speed == value,
+                Tag = video.Path, CommandParameter = value.ToString(), Template = itemTemplate
+            };
+            choice.Click += async (sender, _) =>
+            {
+                if (sender is RadioMenuFlyoutItem { IsChecked: true, Tag: string path, CommandParameter: string rate })
+                    await SendAsync("video-speed", path, rate);
+            };
+            speed.Items.Add(choice);
+        }
+        menu.Items.Add(speed);
         menu.Items.Add(new MenuFlyoutSeparator());
         var exists = !video.IsMissing && File.Exists(video.Path);
         if (!exists || video.IsMissing)

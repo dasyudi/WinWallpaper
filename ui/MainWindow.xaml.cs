@@ -19,9 +19,8 @@ internal sealed record SourceEntry
     public bool IsFolder { get; init; }
     public bool IsAvailable { get; init; }
     public bool IsExcluded { get; init; }
-    public string Glyph => IsFolder ? "\uE8B7" : VideoItem.IsImagePath(Path) ? "\uEB9F" : "\uE714";
-    public string KindLabel => IsExcluded ? (VideoItem.IsImagePath(Path) ? "已排除图片" : "已排除视频") :
-        IsFolder ? "文件夹" : VideoItem.IsImagePath(Path) ? "单个图片" : "单个视频";
+    public string Glyph => IsFolder ? "\uE8B7" : "\uE714";
+    public string KindLabel => IsExcluded ? "已排除视频" : IsFolder ? "文件夹" : "单个视频";
     public string Detail { get; init; } = "";
     public string OpenButtonText => IsFolder ? "打开" : "打开所在位置";
     public string ActionButtonText => IsExcluded ? "恢复" : "移除";
@@ -34,9 +33,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly CoreClient core;
     private readonly List<VideoItem> library = [];
-    private readonly ObservableCollection<VideoItem> images = [];
     private readonly ObservableCollection<VideoItem> videos = [];
-    private readonly ObservableCollection<SourceEntry> imageSources = [];
     private readonly ObservableCollection<SourceEntry> videoSources = [];
     private readonly ObservableCollection<SourceEntry> emptyFolderSources = [];
     private readonly ObservableCollection<SourceEntry> excludedSources = [];
@@ -54,7 +51,7 @@ public sealed partial class MainWindow : Window
     private bool volumeDragActive, volumePointerDown, volumeCommitRunning, volumeCommitPending, volumeFinalCommitRequested;
     private bool dialogOpen, compactCurrentCard, xamlRootSubscribed;
     private DateTimeOffset lastMinSizeCheckAt = DateTimeOffset.MinValue;
-    private ScrollViewer? imagesScrollViewer, videosScrollViewer;
+    private ScrollViewer? videosScrollViewer;
     private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
     private int consecutiveReadFailures;
     private DateTimeOffset lastAutoRescanAt = DateTimeOffset.MinValue;
@@ -104,9 +101,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Changed += Window_Changed;
         Activated += Window_Activated;
         core = new CoreClient(test?.DataDirectory);
-        ImagesGrid.ItemsSource = images;
         VideosGrid.ItemsSource = videos;
-        ImageSourcesList.ItemsSource = imageSources;
         VideoSourcesList.ItemsSource = videoSources;
         EmptyFoldersList.ItemsSource = emptyFolderSources;
         ExcludedWallpapersList.ItemsSource = excludedSources;
@@ -336,16 +331,15 @@ public sealed partial class MainWindow : Window
             ToolTipService.SetToolTip(CurrentTitle, displayedWallpaper.Length == 0 ? null : Path.GetFileName(displayedWallpaper));
             PlaybackStatus.Text = hasPendingWallpaper && next.ResourcesReleased ? $"等待应用 · {next.Status}" : next.Status;
             ToolTipService.SetToolTip(PlaybackStatus, PlaybackStatus.Text);
-            bool displayingImage = VideoItem.IsImagePath(displayedWallpaper);
             bool hasWallpaper = displayedWallpaper.Length > 0;
-            PauseButton.Visibility = displayingImage ? Visibility.Collapsed : Visibility.Visible;
-            PauseButton.IsEnabled = next.Running && !displayingImage;
+            PauseButton.Visibility = Visibility.Visible;
+            PauseButton.IsEnabled = next.Running;
             StopButton.IsEnabled = next.Running;
             NextWallpaperButton.IsEnabled = CanSwitchNextWallpaper(next, displayedWallpaper);
             CurrentMenuButton.IsEnabled = hasWallpaper;
-            CurrentVolumePanel.Visibility = hasWallpaper && !displayingImage ? Visibility.Visible : Visibility.Collapsed;
-            CurrentMuteButton.IsEnabled = next.Running && hasWallpaper && !displayingImage;
-            CurrentVolumeSlider.IsEnabled = next.Running && hasWallpaper && !displayingImage;
+            CurrentVolumePanel.Visibility = hasWallpaper ? Visibility.Visible : Visibility.Collapsed;
+            CurrentMuteButton.IsEnabled = next.Running && hasWallpaper;
+            CurrentVolumeSlider.IsEnabled = next.Running && hasWallpaper;
             if (volumeDragActive && !string.Equals(pendingVolumePath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
                 volumeCommitTimer.Stop();
@@ -363,14 +357,13 @@ public sealed partial class MainWindow : Window
                 UpdateVolumeReadout(next.Muted || next.MutedByOtherAudio, volume,
                     mutedByOtherAudio: next.MutedByOtherAudio && !next.Muted && volume > 0);
             }
-            CurrentPlaceholder.Glyph = displayingImage ? "\uEB9F" : "\uE714";
+            CurrentPlaceholder.Glyph = "\uE714";
             PauseLabel.Text = next.ManualPaused ? "恢复" : "暂停";
             PauseIcon.Glyph = next.ManualPaused ? "\uE768" : "\uE769";
             CoverageSelector.SelectedIndex = !next.PauseFullscreen ? 0 : next.ReleaseOnCover ? 2 : 1;
             BatteryPolicySelector.SelectedIndex = Math.Clamp(next.BatteryPolicy, 0, 2);
             SlideshowIntervalSelector.SelectedIndex = ResolveSlideshowIntervalIndex(next.SlideshowInterval);
             SlideshowModeSelector.SelectedIndex = Math.Clamp(next.SlideshowMode, 0, 1);
-            SlideshowScopeSelector.SelectedIndex = Math.Clamp(next.SlideshowScope, 0, 2);
             SlideshowOptionsPanel.Visibility = next.SlideshowInterval > 0 ? Visibility.Visible : Visibility.Collapsed;
             MuteOtherAudioToggle.IsOn = next.MuteOnOtherAudio;
             StartupToggle.IsOn = next.Startup;
@@ -395,7 +388,7 @@ public sealed partial class MainWindow : Window
                 else if (showingCoreError) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
             }
             var (libraryChanged, preferencesChanged) = UpdateLibraryItems(next, previous);
-            if (libraryChanged || (preferencesChanged && FilterSelector.SelectedIndex is 3 or 4)) UpdateLibraryView();
+            if (libraryChanged || (preferencesChanged && FilterSelector.SelectedIndex is 1 or 2)) UpdateLibraryView();
             else UpdateApplyButton();
             if (SourcesChanged(lastSourcesState, next))
             {
@@ -493,57 +486,41 @@ public sealed partial class MainWindow : Window
 
     private void UpdateSourcesView(CoreState next)
     {
-        var nextImageSources = new List<SourceEntry>();
         var nextVideoSources = new List<SourceEntry>();
         var nextEmptyFolders = new List<SourceEntry>();
         var nextExcluded = new List<SourceEntry>();
         foreach (var folder in next.Folders)
         {
-            if (!folder.Available || (folder.ImageCount == 0 && folder.VideoCount == 0))
+            if (!folder.Available || folder.VideoCount == 0)
             {
                 nextEmptyFolders.Add(new SourceEntry
                 {
                     Path = folder.Path,
                     IsFolder = true,
                     IsAvailable = folder.Available,
-                    Detail = folder.Available ? "未发现图片或视频" : "目录不可用"
+                    Detail = folder.Available ? "未发现视频" : "目录不可用"
                 });
                 continue;
             }
-            if (folder.ImageCount > 0)
+            nextVideoSources.Add(new SourceEntry
             {
-                nextImageSources.Add(new SourceEntry
-                {
-                    Path = folder.Path,
-                    IsFolder = true,
-                    IsAvailable = folder.Available,
-                    Detail = $"{folder.ImageCount} 张图片"
-                });
-            }
-            if (folder.VideoCount > 0)
-            {
-                nextVideoSources.Add(new SourceEntry
-                {
-                    Path = folder.Path,
-                    IsFolder = true,
-                    IsAvailable = folder.Available,
-                    Detail = $"{folder.VideoCount} 个视频"
-                });
-            }
+                Path = folder.Path,
+                IsFolder = true,
+                IsAvailable = folder.Available,
+                Detail = $"{folder.VideoCount} 个视频"
+            });
         }
         for (var i = 0; i < next.StandaloneFiles.Length; ++i)
         {
             var file = next.StandaloneFiles[i];
             var available = i < next.StandaloneFileStates.Length ? next.StandaloneFileStates[i] : true;
-            var entry = new SourceEntry
+            nextVideoSources.Add(new SourceEntry
             {
                 Path = file,
                 IsFolder = false,
                 IsAvailable = available,
                 Detail = available ? Path.GetExtension(file).TrimStart('.').ToUpperInvariant() : "找不到原文件"
-            };
-            if (VideoItem.IsImagePath(file)) nextImageSources.Add(entry);
-            else nextVideoSources.Add(entry);
+            });
         }
         foreach (var excludedPath in next.Excluded)
         {
@@ -556,13 +533,10 @@ public sealed partial class MainWindow : Window
                 Detail = Path.GetFileName(excludedPath)
             });
         }
-        SyncValueCollection(imageSources, nextImageSources);
         SyncValueCollection(videoSources, nextVideoSources);
         SyncValueCollection(emptyFolderSources, nextEmptyFolders);
         SyncValueCollection(excludedSources, nextExcluded);
-        ImageSourceCount.Text = $"{imageSources.Count} 项";
         VideoSourceCount.Text = $"{videoSources.Count} 项";
-        ImageSourcesEmptyState.Visibility = imageSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         VideoSourcesEmptyState.Visibility = videoSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyFoldersCard.Visibility = emptyFolderSources.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyFolderCount.Text = $"{emptyFolderSources.Count} 项";
@@ -609,43 +583,24 @@ public sealed partial class MainWindow : Window
         var query = WallpaperSearch.Text.Trim();
         var filterIndex = FilterSelector?.SelectedIndex ?? 0;
         var sortIndex = SortSelector?.SelectedIndex ?? 0;
-        var showImages = filterIndex is 0 or 1 or 4;
-        var showVideos = filterIndex is 0 or 2 or 3 or 4;
         var filtering = query.Length > 0 || filterIndex != 0;
 
-        int totalImages = 0, totalVideos = 0;
-        var matchingImages = new List<VideoItem>();
-        var matchingVideos = new List<VideoItem>();
+        var matchingVideos = new List<VideoItem>(library.Count);
         foreach (var item in library)
         {
-            if (item.IsImage) ++totalImages;
-            else ++totalVideos;
             if (!item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
-            if (filterIndex == 1 && !item.IsImage) continue;
-            if (filterIndex == 2 && item.IsImage) continue;
-            if (filterIndex == 3 && (item.IsImage || item.Muted || item.Volume <= 0)) continue;
-            if (filterIndex == 4 && !item.IsMissing) continue;
-            (item.IsImage ? matchingImages : matchingVideos).Add(item);
+            if (filterIndex == 1 && (item.Muted || item.Volume <= 0)) continue;
+            if (filterIndex == 2 && !item.IsMissing) continue;
+            matchingVideos.Add(item);
         }
-        ApplySort(matchingImages, sortIndex);
         ApplySort(matchingVideos, sortIndex);
 
-        ImagesSection.Visibility = showImages ? Visibility.Visible : Visibility.Collapsed;
-        VideosSection.Visibility = showVideos ? Visibility.Visible : Visibility.Collapsed;
-        if (!showImages) ImagesGrid.SelectedItem = null;
-        if (!showVideos) VideosGrid.SelectedItem = null;
-
-        UpdateLibrarySection(ImagesGrid, images, matchingImages, ImagesEmptyState,
-            !filtering ? "尚未导入图片" : filterIndex == 4 ? "没有缺失的图片" : "没有匹配的图片");
         UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState,
-            !filtering ? "尚未导入视频" : filterIndex == 3 ? "没有开启声音的视频" : filterIndex == 4 ? "没有缺失的视频" : "没有匹配的视频");
-        ImageCount.Text = !filtering ? $"{images.Count} 张图片" : $"{images.Count} / {totalImages} 张图片";
-        VideoCount.Text = !filtering ? $"{videos.Count} 个视频" : $"{videos.Count} / {totalVideos} 个视频";
-        UpdateWallpaperGridLayout(ImagesGrid);
+            !filtering ? "尚未导入视频" : filterIndex == 1 ? "没有开启声音的视频" : filterIndex == 2 ? "没有缺失的视频" : "没有匹配的视频");
+        VideoCount.Text = !filtering ? $"{videos.Count} 个视频" : $"{videos.Count} / {library.Count} 个视频";
         UpdateWallpaperGridLayout(VideosGrid);
-        UpdateSectionHeights();
         UpdateApplyButton();
-        if (sortIndex is 2 or 3 || filterIndex == 4)
+        if (sortIndex is 2 or 3 || filterIndex == 2)
             _ = EnsureLibraryMetadataAsync();
     }
 
@@ -702,7 +657,7 @@ public sealed partial class MainWindow : Window
             if (closing || probed.Count == 0) return;
             foreach (var (item, exists, size, modified) in probed)
                 item.ApplyFileMetadata(exists, size, modified);
-            if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 4)
+            if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 2)
                 UpdateLibraryView();
         }
         catch (OperationCanceledException) { }
@@ -711,7 +666,7 @@ public sealed partial class MainWindow : Window
 
     private void FilterSort_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (closing || ImagesGrid is null || VideosGrid is null) return;
+        if (closing || VideosGrid is null) return;
         var wasUpdating = updating;
         updating = true;
         try { UpdateLibraryView(); }
@@ -792,9 +747,7 @@ public sealed partial class MainWindow : Window
     private void LibrarySectionsGrid_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         if (closing) return;
-        UpdateWallpaperGridLayout(ImagesGrid);
         UpdateWallpaperGridLayout(VideosGrid);
-        UpdateSectionHeights();
     }
 
     private void WallpaperGrid_SizeChanged(object sender, SizeChangedEventArgs args)
@@ -807,8 +760,7 @@ public sealed partial class MainWindow : Window
     private void UpdateWallpaperGridLayout(GridView grid)
     {
         if (grid.Visibility != Visibility.Visible || grid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
-        var scroller = Equals(grid, ImagesGrid) ? imagesScrollViewer : videosScrollViewer;
-        var viewportWidth = scroller is { ViewportWidth: > 0 } ? scroller.ViewportWidth : grid.ActualWidth;
+        var viewportWidth = videosScrollViewer is { ViewportWidth: > 0 } ? videosScrollViewer.ViewportWidth : grid.ActualWidth;
         if (viewportWidth <= 0) viewportWidth = LibrarySectionsGrid.ActualWidth;
         if (viewportWidth <= 0) return;
         var (columns, itemWidth) = CalculateWallpaperGridMetrics(viewportWidth);
@@ -820,12 +772,10 @@ public sealed partial class MainWindow : Window
 
     private void AttachGridScrollViewer(GridView grid)
     {
-        var isImages = Equals(grid, ImagesGrid);
-        if ((isImages ? imagesScrollViewer : videosScrollViewer) is not null) return;
+        if (videosScrollViewer is not null) return;
         var scroller = FindDescendant<ScrollViewer>(grid);
         if (scroller is null) return;
-        if (isImages) imagesScrollViewer = scroller;
-        else videosScrollViewer = scroller;
+        videosScrollViewer = scroller;
         scroller.SizeChanged += (_, _) =>
         {
             if (!closing) UpdateWallpaperGridLayout(grid);
@@ -833,7 +783,7 @@ public sealed partial class MainWindow : Window
         scroller.ViewChanged += (_, args) =>
         {
             if (closing || args.IsIntermediate || LibraryPage.Visibility != Visibility.Visible) return;
-            QueueVisibleUnloadedThumbnails(grid, isImages ? images : videos);
+            QueueVisibleUnloadedThumbnails(grid, videos);
         };
     }
 
@@ -860,62 +810,6 @@ public sealed partial class MainWindow : Window
             if (nested is not null) return nested;
         }
         return null;
-    }
-
-    private static void SetRowHeight(RowDefinition row, GridLength target)
-    {
-        if (row.Height.GridUnitType != target.GridUnitType || Math.Abs(row.Height.Value - target.Value) > 0.5)
-            row.Height = target;
-    }
-
-    private void UpdateSectionHeights()
-    {
-        var showImages = ImagesSection.Visibility == Visibility.Visible;
-        var showVideos = VideosSection.Visibility == Visibility.Visible;
-        var hasImages = showImages && images.Count > 0;
-        var hasVideos = showVideos && videos.Count > 0;
-        if (!showImages)
-        {
-            SetRowHeight(ImagesRow, GridLength.Auto);
-            SetRowHeight(VideosRow, new GridLength(1, GridUnitType.Star));
-            return;
-        }
-        if (!showVideos)
-        {
-            SetRowHeight(ImagesRow, new GridLength(1, GridUnitType.Star));
-            SetRowHeight(VideosRow, GridLength.Auto);
-            return;
-        }
-        if (!hasImages || !hasVideos)
-        {
-            SetRowHeight(ImagesRow, hasImages ? new GridLength(1, GridUnitType.Star) : GridLength.Auto);
-            SetRowHeight(VideosRow, hasVideos ? new GridLength(1, GridUnitType.Star) : GridLength.Auto);
-            return;
-        }
-        var width = LibrarySectionsGrid.ActualWidth;
-        var height = LibrarySectionsGrid.ActualHeight;
-        const double singleRowHeight = 252.0;
-        var (columns, _) = CalculateWallpaperGridMetrics(width);
-        var imageRows = (int)Math.Ceiling((double)images.Count / columns);
-        var videoRows = (int)Math.Ceiling((double)videos.Count / columns);
-        if (height >= 420)
-        {
-            var fixedRow = height >= 500 ? singleRowHeight : Math.Min(singleRowHeight, Math.Max(212.0, height * 0.48));
-            if (imageRows == 1 && videoRows > 1)
-            {
-                SetRowHeight(ImagesRow, new GridLength(fixedRow));
-                SetRowHeight(VideosRow, new GridLength(1, GridUnitType.Star));
-                return;
-            }
-            if (videoRows == 1 && imageRows > 1)
-            {
-                SetRowHeight(ImagesRow, new GridLength(1, GridUnitType.Star));
-                SetRowHeight(VideosRow, new GridLength(fixedRow));
-                return;
-            }
-        }
-        SetRowHeight(ImagesRow, new GridLength(Math.Clamp(imageRows, 1, 2), GridUnitType.Star));
-        SetRowHeight(VideosRow, new GridLength(Math.Clamp(videoRows, 1, 2), GridUnitType.Star));
     }
 
     private static void UpdateLibrarySection(GridView grid, ObservableCollection<VideoItem> items,
@@ -963,7 +857,7 @@ public sealed partial class MainWindow : Window
 
     private void WallpaperSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        if (closing || ImagesGrid is null || VideosGrid is null) return;
+        if (closing || VideosGrid is null) return;
         var wasUpdating = updating;
         updating = true;
         try { UpdateLibraryView(); }
@@ -991,7 +885,6 @@ public sealed partial class MainWindow : Window
         await Task.Yield();
         if (closing || LibraryPage.Visibility != Visibility.Visible) return;
         var pending = new List<Task>();
-        AddVisibleThumbnails(ImagesGrid, images, pending);
         AddVisibleThumbnails(VideosGrid, videos, pending);
         await Task.WhenAll(pending);
     }
@@ -1031,7 +924,7 @@ public sealed partial class MainWindow : Window
         {
             await thumbnailWork.RunAsync(token => item.LoadThumbnailAsync(token, force), thumbnailLifetime.Token,
                 () => !closing && (container is null ? library.Contains(item) :
-                    LibraryPage.Visibility == Visibility.Visible && (item.IsImage ? images : videos).Contains(item) &&
+                    LibraryPage.Visibility == Visibility.Visible && videos.Contains(item) &&
                     ReferenceEquals(container.Content, item)));
             if (closing) return;
             if (item.Thumbnail is not null) TrackCachedThumbnail(item);
@@ -1064,14 +957,12 @@ public sealed partial class MainWindow : Window
     private bool IsItemVisible(VideoItem item)
     {
         if (LibraryPage.Visibility != Visibility.Visible) return false;
-        var grid = item.IsImage ? ImagesGrid : VideosGrid;
-        var list = item.IsImage ? images : videos;
-        if (grid.Visibility != Visibility.Visible || grid.ItemsPanelRoot is not ItemsWrapGrid panel)
+        if (VideosGrid.Visibility != Visibility.Visible || VideosGrid.ItemsPanelRoot is not ItemsWrapGrid panel)
             return false;
         var first = panel.FirstCacheIndex >= 0 ? panel.FirstCacheIndex : panel.FirstVisibleIndex;
         var last = panel.LastCacheIndex >= 0 ? panel.LastCacheIndex : panel.LastVisibleIndex;
         if (first < 0 || last < first) return false;
-        var index = list.IndexOf(item);
+        var index = videos.IndexOf(item);
         return index >= first && index <= last;
     }
 
@@ -1185,14 +1076,11 @@ public sealed partial class MainWindow : Window
         action?.Invoke();
     }
 
-    private FileOpenPicker CreateWallpaperPicker(string? replacing = null)
+    private FileOpenPicker CreateWallpaperPicker()
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        if (replacing is null || VideoItem.IsImagePath(replacing))
-            foreach (var type in VideoItem.SupportedImageExtensions) picker.FileTypeFilter.Add(type);
-        if (replacing is null || !VideoItem.IsImagePath(replacing))
-            foreach (var type in VideoExtensions) picker.FileTypeFilter.Add(type);
+        foreach (var type in VideoExtensions) picker.FileTypeFilter.Add(type);
         return picker;
     }
 
@@ -1238,13 +1126,12 @@ public sealed partial class MainWindow : Window
                 ErrorBar.IsOpen = false;
                 UpdateNotificationHost();
             }
-            var sameKindAdded = state.Videos
-                .Where(candidate => !beforeVideos.Contains(candidate) &&
-                    VideoItem.IsImagePath(candidate) == VideoItem.IsImagePath(path))
+            var added = state.Videos
+                .Where(candidate => !beforeVideos.Contains(candidate))
                 .ToArray();
-            if (sameKindAdded.Length == 1)
+            if (added.Length == 1)
             {
-                var target = sameKindAdded[0];
+                var target = added[0];
                 if (wasMissingError)
                 {
                     await SendAsync("apply", target);
@@ -1264,7 +1151,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var replacement = await CreateWallpaperPicker(path).PickSingleFileAsync();
+        var replacement = await CreateWallpaperPicker().PickSingleFileAsync();
         if (!closing && replacement is not null)
         {
             if (string.IsNullOrEmpty(replacement.Path)) ShowError("选定的文件不可用，请重新选择。", path, true);
@@ -1280,17 +1167,9 @@ public sealed partial class MainWindow : Window
             var file = await StorageFile.GetFileFromPathAsync(video);
             var basic = await file.GetBasicPropertiesAsync();
             details += $"\n文件大小：{VideoItem.FormatFileSize(basic.Size)}";
-            if (VideoItem.IsImagePath(video))
-            {
-                var properties = await file.Properties.GetImagePropertiesAsync();
-                if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
-            }
-            else
-            {
-                var properties = await file.Properties.GetVideoPropertiesAsync();
-                if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
-                if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
-            }
+            var properties = await file.Properties.GetVideoPropertiesAsync();
+            if (properties.Width > 0 && properties.Height > 0) details += $"\n画面尺寸：{properties.Width} × {properties.Height}";
+            if (properties.Duration > TimeSpan.Zero) details += $"\n时长：{properties.Duration:g}";
         }
         catch (Exception) { /* The file may have unreadable metadata. */ }
         if (closing || dialogOpen) return;
@@ -1503,7 +1382,7 @@ public sealed partial class MainWindow : Window
                 else folders.Add(item.Path);
             }
             else if (item is not StorageFile file ||
-                (!VideoItem.IsImagePath(file.Name) && !VideoExtensions.Contains(file.FileType, StringComparer.OrdinalIgnoreCase))) ++unsupported;
+                !VideoExtensions.Contains(file.FileType, StringComparer.OrdinalIgnoreCase)) ++unsupported;
             else if (string.IsNullOrEmpty(file.Path) || !Path.IsPathFullyQualified(file.Path) || file.Path.Length > 32767 ||
                 file.Path.Any(char.IsControl)) ++unavailable;
             else if (paths.Count == CoreClient.MaxVideos) ++overLimit;
@@ -1618,11 +1497,9 @@ public sealed partial class MainWindow : Window
     private void ScrollToWallpaper(string path)
     {
         var item = FindItem(path);
-        if (item is null) return;
-        var grid = item.IsImage ? ImagesGrid : VideosGrid;
-        if (grid.Visibility != Visibility.Visible) return;
-        grid.SelectedItem = item;
-        grid.ScrollIntoView(item, ScrollIntoViewAlignment.Leading);
+        if (item is null || VideosGrid.Visibility != Visibility.Visible) return;
+        VideosGrid.SelectedItem = item;
+        VideosGrid.ScrollIntoView(item, ScrollIntoViewAlignment.Leading);
     }
 
     private async Task RemoveWallpaperAsync(VideoItem item)
@@ -1652,13 +1529,10 @@ public sealed partial class MainWindow : Window
             else
                 ApplyState(await core.SendAsync("import", path));
             if (fit != 0) ApplyState(await core.SendAsync("video-fit", path, fit.ToString()));
-            if (!VideoItem.IsImagePath(path))
-            {
-                if (!muted || volume != 100)
-                    ApplyState(await core.SendAsync("video-audio", path, muted ? "1" : "0", volume.ToString()));
-                if (speed != 100)
-                    ApplyState(await core.SendAsync("video-speed", path, speed.ToString()));
-            }
+            if (!muted || volume != 100)
+                ApplyState(await core.SendAsync("video-audio", path, muted ? "1" : "0", volume.ToString()));
+            if (speed != 100)
+                ApplyState(await core.SendAsync("video-speed", path, speed.ToString()));
             if (wasActive)
             {
                 if (!string.Equals(DisplayedWallpaperPath, path, StringComparison.OrdinalIgnoreCase))
@@ -1677,12 +1551,11 @@ public sealed partial class MainWindow : Window
     private VideoItem? FindItem(string path) => library
         .FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
 
-    private VideoItem? SelectedWallpaper => (ImagesGrid.SelectedItem ?? VideosGrid.SelectedItem) as VideoItem;
+    private VideoItem? SelectedWallpaper => VideosGrid.SelectedItem as VideoItem;
 
     private void SelectWallpaperItem(VideoItem video)
     {
-        if (video.IsImage && images.Contains(video)) { ImagesGrid.SelectedItem = video; VideosGrid.SelectedItem = null; }
-        else if (!video.IsImage && videos.Contains(video)) { VideosGrid.SelectedItem = video; ImagesGrid.SelectedItem = null; }
+        if (videos.Contains(video)) VideosGrid.SelectedItem = video;
     }
 
     private void UpdateApplyButton()
@@ -1693,12 +1566,7 @@ public sealed partial class MainWindow : Window
 
     private void Wallpaper_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (updating || ImagesGrid is null || VideosGrid is null) return;
-        if (args.AddedItems.Count > 0)
-        {
-            var other = ReferenceEquals(sender, ImagesGrid) ? VideosGrid : ImagesGrid;
-            other.SelectedItem = null;
-        }
+        if (updating || VideosGrid is null) return;
         UpdateApplyButton();
     }
 
@@ -1777,20 +1645,9 @@ public sealed partial class MainWindow : Window
         return bestIndex;
     }
 
-    internal static bool CanSwitchNextWallpaper(CoreState next, string displayedWallpaper)
-    {
-        var eligibleCount = 0;
-        string? firstEligible = null;
-        foreach (var path in next.Videos)
-        {
-            if (next.SlideshowScope == 1 && !VideoItem.IsImagePath(path)) continue;
-            if (next.SlideshowScope == 2 && VideoItem.IsImagePath(path)) continue;
-            firstEligible ??= path;
-            if (++eligibleCount > 1) return true;
-        }
-        return eligibleCount == 1 && firstEligible is not null &&
-            !string.Equals(firstEligible, displayedWallpaper, StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool CanSwitchNextWallpaper(CoreState next, string displayedWallpaper) =>
+        next.Videos.Length > 1 || (next.Videos.Length == 1 &&
+            !string.Equals(next.Videos[0], displayedWallpaper, StringComparison.OrdinalIgnoreCase));
     private string DisplayedWallpaperPath => state.PendingVideo.Length != 0 ? state.PendingVideo : state.Active;
     private void UpdateVolumeReadout(bool muted, int volume, bool mutedByOtherAudio = false)
     {
@@ -1813,7 +1670,7 @@ public sealed partial class MainWindow : Window
     private async void CurrentMute_Click(object sender, RoutedEventArgs args)
     {
         var path = DisplayedWallpaperPath;
-        if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
+        if (path.Length == 0) return;
         volumeCommitTimer.Stop();
         volumeDragActive = false;
         volumePointerDown = false;
@@ -1845,7 +1702,7 @@ public sealed partial class MainWindow : Window
     {
         if (updating || closing || CurrentVolumeLabel is null) return;
         var path = DisplayedWallpaperPath;
-        if (path.Length == 0 || VideoItem.IsImagePath(path)) return;
+        if (path.Length == 0) return;
         var volume = Math.Clamp((int)Math.Round(args.NewValue), 0, 100);
         volumeDragActive = true;
         volumeFinalCommitRequested = false;
@@ -1887,7 +1744,7 @@ public sealed partial class MainWindow : Window
                 var path = pendingVolumePath;
                 var volume = pendingVolumeValue;
                 var inputAt = lastVolumeInputAt;
-                if (path.Length == 0 || VideoItem.IsImagePath(path))
+                if (path.Length == 0)
                 {
                     if (isFinal) { volumeDragActive = false; volumeFinalCommitRequested = false; pendingVolumePath = ""; }
                     continue;
@@ -1914,9 +1771,8 @@ public sealed partial class MainWindow : Window
         if (updating || closing || SlideshowIntervalSelector.SelectedIndex < 0) return;
         var interval = SlideshowIntervalPresets[Math.Clamp(SlideshowIntervalSelector.SelectedIndex, 0, SlideshowIntervalPresets.Length - 1)];
         var mode = Math.Clamp(SlideshowModeSelector.SelectedIndex, 0, 1);
-        var scope = Math.Clamp(SlideshowScopeSelector.SelectedIndex, 0, 2);
         SlideshowOptionsPanel.Visibility = interval > 0 ? Visibility.Visible : Visibility.Collapsed;
-        await SendAsync("slideshow", interval.ToString(), mode.ToString(), scope.ToString());
+        await SendAsync("slideshow", interval.ToString(), mode.ToString());
     }
     private async void MuteOtherAudio_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute-other-audio", MuteOtherAudioToggle.IsOn ? "1" : "0"); }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }

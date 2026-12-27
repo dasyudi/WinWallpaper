@@ -20,7 +20,6 @@ public sealed record FolderSource
 {
     public string Path { get; init; } = "";
     public bool Available { get; init; }
-    public int ImageCount { get; init; }
     public int VideoCount { get; init; }
 }
 
@@ -58,7 +57,6 @@ public sealed record CoreState
     public bool MutedByOtherAudio { get; init; }
     public int SlideshowInterval { get; init; }
     public int SlideshowMode { get; init; }
-    public int SlideshowScope { get; init; }
     public int LibraryTruncated { get; init; }
     public bool Startup { get; init; }
     public bool StartupNeedsUpdate { get; init; }
@@ -223,7 +221,7 @@ internal sealed class CoreClient
             state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 || state.Speed is < MinSpeed or > MaxSpeed ||
             state.BatteryPolicy is < 0 or > 2 ||
             state.SlideshowInterval is < 0 or > MaxSlideshowInterval ||
-            state.SlideshowMode is < 0 or > 1 || state.SlideshowScope is < 0 or > 2 ||
+            state.SlideshowMode is < 0 or > 1 ||
             state.LibraryTruncated < 0 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
@@ -248,7 +246,7 @@ internal sealed class CoreClient
             return full.Length > 3 ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : full;
         }
         if (state.Folders is null || state.Folders.Length > MaxFolders ||
-            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.ImageCount < 0 || folder.VideoCount < 0))
+            state.Folders.Any(folder => folder is null || !ValidPath(folder.Path) || folder.VideoCount < 0))
             throw new IOException("壁纸文件夹来源包含无效数据。");
         var folderPaths = new FolderSource[state.Folders.Length];
         var folderSet = new HashSet<string>(folderPaths.Length, StringComparer.OrdinalIgnoreCase);

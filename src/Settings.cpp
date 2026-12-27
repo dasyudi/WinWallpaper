@@ -237,9 +237,9 @@ std::wstring StripExtendedPathPrefix(std::wstring path) {
 }
 fs::path NormalizeWallpaperPath(const fs::path& path) {
     const auto& text = path.native();
-    if (text.empty() || text.size() > MaxPathCharacters || !path.is_absolute() || (!IsVideo(path) && !IsImage(path)) ||
+    if (text.empty() || text.size() > MaxPathCharacters || !path.is_absolute() || !IsVideo(path) ||
         std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == L'"'; }))
-        throw Failure(L"壁纸路径无效，请重新导入本地图片或视频", E_INVALIDARG);
+        throw Failure(L"壁纸路径无效，请重新导入本地视频", E_INVALIDARG);
     return path.lexically_normal();
 }
 fs::path NormalizeFolderPath(const fs::path& path) {
@@ -413,9 +413,6 @@ Settings Settings::Load(const fs::path& directory) {
     if (ParseIniBoundedInt(ReadIni(entries, L"general", L"slideshowinterval"), 0, MaxSlideshowInterval, slideshowInterval))
         value.slideshowInterval = slideshowInterval;
     if (ReadIni(entries, L"general", L"slideshowmode") == L"1") value.slideshowMode = SlideshowMode::Random;
-    const auto scope = ReadIni(entries, L"general", L"slideshowscope");
-    if (scope == L"1") value.slideshowScope = SlideshowScope::ImagesOnly;
-    else if (scope == L"2") value.slideshowScope = SlideshowScope::VideosOnly;
     value.manualPaused = ReadIni(entries, L"general", L"manualpaused") == L"1";
     const auto fit = ReadIni(entries, L"general", L"fit");
     if (fit == L"1") value.fit = FitMode::Fit;
@@ -533,7 +530,6 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\nMuteOnOtherAudio=" << (muteOnOtherAudio ? 1 : 0)
         << L"\r\nSlideshowInterval=" << std::clamp(slideshowInterval, 0, MaxSlideshowInterval)
         << L"\r\nSlideshowMode=" << static_cast<int>(slideshowMode)
-        << L"\r\nSlideshowScope=" << static_cast<int>(slideshowScope)
         << L"\r\nManualPaused=" << (manualPaused ? 1 : 0)
         << L"\r\nFit=" << static_cast<int>(fit) << L"\r\nActive=" << quotePath(active)
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";

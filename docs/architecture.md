@@ -10,7 +10,7 @@
 
 视频库的 GridView 在有界网格中使用自身滚动及 ItemsWrapGrid 虚拟化。ContainerContentChanging 的后续阶段为实际生成的项目请求缩略图，不遍历整个列表；导航回视频库时只补充可见项。共享队列最多执行两个读取，取得队列位置后再次检查容器是否仍绑定该项目，跳过已回收或已移除的项目。每个视频项目合并并发请求并保留成功结果，当前预览复用相同加载；失败后冷却十秒才接受普通重试，右键刷新可立即重新读取。缩略图请求与解码宽度为 480 像素。窗口关闭时取消 WinRT 读取和排队任务，并停止状态刷新，界面版本直接来自程序集。
 
-播放器在首次打开视频时按需调用 `MFStartup(MF_VERSION, MFSTARTUP_LITE)`（失败回退 `MFSTARTUP_FULL`），避免空闲或静态图片常驻媒体组件。创建时优先选择主显示器所在的 D3D11 硬件设备并启用多线程保护，通过 `IMFDXGIDeviceManager` 交给 `IMFMediaEngine`。输出格式优先使用原生 `DXGI_FORMAT_NV12`（不支持时自动回退 `DXGI_FORMAT_B8G8R8A8_UNORM`），读取元数据后启用 windowless swap-chain 模式，把交换链交给 DirectComposition visual，由系统呈现帧。暂停时调用 `IDXGIDevice3::Trim()` 主动回收驱动临时显存，重复尺寸/适配的 `UpdateVideoStream` 直接短路。静态图片缓存按目标分辨率渲染好的 `HBITMAP`，`WM_PAINT` 仅对脏矩形执行 `BitBlt`。应用不执行 CPU 逐帧拷贝，也不运行每秒 60 次的自建渲染循环。
+播放器在首次打开视频时按需调用 `MFStartup(MF_VERSION, MFSTARTUP_LITE)`（失败回退 `MFSTARTUP_FULL`），避免空闲时常驻媒体组件。创建时优先选择主显示器所在的 D3D11 硬件设备并启用多线程保护，通过 `IMFDXGIDeviceManager` 交给 `IMFMediaEngine`。输出格式优先使用原生 `DXGI_FORMAT_NV12`（不支持时自动回退 `DXGI_FORMAT_B8G8R8A8_UNORM`），读取元数据后启用 windowless swap-chain 模式，把交换链交给 DirectComposition visual，由系统呈现帧。暂停时调用 `IDXGIDevice3::Trim()` 主动回收驱动临时显存，重复尺寸/适配的 `UpdateVideoStream` 直接短路。应用不执行 CPU 逐帧拷贝，也不运行每秒 60 次的自建渲染循环。
 
 当视频静音或音量为 `0%` 时，核心通过自定义 `IMFMediaEngineExtension` / `VideoOnlyMediaSource` 在 `IMFPresentationDescriptor` 阶段直接剥离音轨，并结合 `MF_MEDIA_ENGINE_FORCEMUTE` 创建引擎，避免实例化音频解码器、Streaming Audio Renderer 和活跃的 WASAPI 渲染流（Windows 11 `mfmediaengine.dll` 本身会在 `CreateInstance` 期间注册一个进程级 `AudioSessionStateInactive` 监听项，但 `AudioSessionStateActive` 始终为 `0`）。运行中在“有声”与“静音/零音量”之间切换时，复用 D3D11/DirectComposition 在当前时间戳无缝重建引擎并保留旧画面至首帧就绪；非零音量调整则原地调用 `SetVolume`。
 
@@ -28,9 +28,9 @@ Explorer 的背景层接口没有稳定的公开壁纸承载 API。实现局限�
 
 手动暂停、会话锁定、会话显示器关闭、系统挂起、省电模式、使用电池、主屏全屏覆盖和最大化窗口覆盖分别维护状态。任一条件生效即暂停；某一条件解除不清除其他条件。当前会话的显示状态使用 `GUID_SESSION_DISPLAY_STATUS`，避免与控制台显示状态混用；电源与省电状态结合 `GetSystemPowerStatus`、`GUID_ACDC_POWER_SOURCE`、`GUID_POWER_SAVING_STATUS` 与 `PBT_APMPOWERSTATUSCHANGE` 实时同步（休眠唤醒时同步刷新）。
 
-定时轮播采用独立的可合并定时器 `SlideshowTimer`，仅在开启定时轮播且存在当前壁纸时按剩余间隔单次定时，避免为静态图片引入 1 秒轮询。顺序模式按解析库顺序循环，随机模式通过洗牌袋遍历所有候选壁纸且避免连续重复；锁屏、息屏、休眠、手动暂停、窗口覆盖或视频电池/省电暂停时延后至条件解除后再切换。目录扫描、重定位与路径修复统一按 `IsReparseTagNameSurrogate` 仅跳过符号链接与挂载点，放行 OneDrive 等云同步重解析目录。
+定时轮播采用独立的可合并定时器 `SlideshowTimer`，仅在开启定时轮播且存在当前壁纸时按剩余间隔单次定时。顺序模式按解析库顺序循环，随机模式通过洗牌袋遍历所有候选壁纸且避免连续重复；锁屏、息屏、休眠、手动暂停、窗口覆盖或电池/省电暂停时延后至条件解除后再切换。目录扫描、重定位与路径修复统一按 `IsReparseTagNameSurrogate` 仅跳过符号链接与挂载点，放行 OneDrive 等云同步重解析目录。
 
-窗口覆盖检测优先 O(1) 复检上一次覆盖窗口，其次检查前台窗口（单次查询候选状态与 DWM），最后才枚举可见顶层窗口并跳过已检查窗口。活跃视频需要覆盖检测时，同时注册低频合并 `SetWinEventHook`（`FOREGROUND`、`MINIMIZE`、`MOVESIZEEND`）与可合并保底定时器；空闲、静态图片、锁屏、息屏和挂起期间停用钩子与定时器。DWM 可见边界覆盖主屏完整边界时按全屏处理；边界覆盖主屏工作区时按工作区覆盖处理，不要求窗口具有最大化标记，因此覆盖有边框的窗口化全屏、无边框全屏和无边框工作区窗口。排除本进程、桌面、任务栏、最小化、隐藏、cloaked、透明点击穿透以及已知非不透明的分层窗口。覆盖窗口失去焦点时仍会检测到，不会因切换到小窗口而恢复。
+窗口覆盖检测优先 O(1) 复检上一次覆盖窗口，其次检查前台窗口（单次查询候选状态与 DWM），最后才枚举可见顶层窗口并跳过已检查窗口。活跃视频需要覆盖检测时，同时注册低频合并 `SetWinEventHook`（`FOREGROUND`、`MINIMIZE`、`MOVESIZEEND`）与可合并保底定时器；空闲、锁屏、息屏、挂起和未开启覆盖释放的手动/电池暂停期间停用钩子与定时器。DWM 可见边界覆盖主屏完整边界时按全屏处理；边界覆盖主屏工作区时按工作区覆盖处理，不要求窗口具有最大化标记，因此覆盖有边框的窗口化全屏、无边框全屏和无边框工作区窗口。排除本进程、桌面、任务栏、最小化、隐藏、cloaked、透明点击穿透以及已知非不透明的分层窗口。覆盖窗口失去焦点时仍会检测到，不会因切换到小窗口而恢复。
 
 几何判断未命中时，对位于主屏且符合上述过滤条件的前台窗口查询 `SHQueryUserNotificationState`。仅 `QUNS_RUNNING_D3D_FULL_SCREEN` 作为 Direct3D 独占全屏补充，处理 DWM 仍报告旧窗口边界的情况；不把 `QUNS_BUSY`、演示模式或免打扰状态当成覆盖。Windows 全屏优化将游戏转为无边框运行时，仍由几何覆盖判断处理。应用不注入或挂钩游戏进程。
 

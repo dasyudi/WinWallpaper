@@ -13,13 +13,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     internal string FileName { get; }
     public string Name => System.IO.Path.GetFileNameWithoutExtension(FileName);
     public string TooltipText => $"{FileName}\n{Path}";
-    private static readonly string[] ImageExtensions =
-        [".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif"];
-    internal static IEnumerable<string> SupportedImageExtensions => ImageExtensions;
-    internal static bool IsImagePath(string path) =>
-        ImageExtensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
-    public bool IsImage { get; }
-    public string PlaceholderGlyph => IsImage ? "\uEB9F" : "\uE714";
+    public string PlaceholderGlyph => "\uE714";
     public int Fit { get; private set; }
     public bool Muted { get; private set; } = true;
     public int Volume { get; private set; } = 100;
@@ -83,16 +77,15 @@ public sealed class VideoItem : INotifyPropertyChanged
     public Visibility ActiveVisibility => active ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => active || pending ? Visibility.Visible : Visibility.Collapsed;
     public string BadgeText => pending ? (queued ? "等待应用" : "正在应用") : active ? "正在使用" : "";
-    public Visibility AudioIndicatorVisibility => !IsImage && !Muted && Volume > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility AudioIndicatorVisibility => !Muted && Volume > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string AudioIndicatorText => Volume < 100 ? $"{Volume}%" : "";
-    public Visibility AudioIndicatorTextVisibility => !IsImage && !Muted && Volume is > 0 and < 100 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility AudioIndicatorTextVisibility => !Muted && Volume is > 0 and < 100 ? Visibility.Visible : Visibility.Collapsed;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public VideoItem(string path)
     {
         Path = path;
         FileName = System.IO.Path.GetFileName(path);
-        IsImage = IsImagePath(path);
         baseDetails = System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
         details = baseDetails;
         thumbnailRequest = new(LoadThumbnailCoreAsync);
@@ -119,7 +112,7 @@ public sealed class VideoItem : INotifyPropertyChanged
             return;
         }
         var fitLabel = Fit switch { 1 => " · 适应", 2 => " · 拉伸", _ => "" };
-        var speedLabel = !IsImage && Speed != 100 ? $" · {FormatSpeed(Speed)}" : "";
+        var speedLabel = Speed != 100 ? $" · {FormatSpeed(Speed)}" : "";
         Details = baseDetails + fitLabel + speedLabel;
     }
     public void SetActive(bool value)
@@ -160,7 +153,7 @@ public sealed class VideoItem : INotifyPropertyChanged
                 var modified = info.LastWriteTimeUtc;
                 var detailsText = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {FormatFileSize((ulong)length)}";
                 var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
-                var thumb = await file.GetThumbnailAsync(IsImage ? ThumbnailMode.PicturesView : ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
+                var thumb = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
                     .AsTask(cancellationToken);
                 return (detailsText, length, modified, thumb);
             }, cancellationToken);

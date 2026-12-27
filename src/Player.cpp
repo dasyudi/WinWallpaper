@@ -4,91 +4,11 @@
 #include <dxgi1_3.h>
 #include <shlwapi.h>
 #include <mferror.h>
-#include <wincodec.h>
 #include <cmath>
 #include <new>
-#include <thread>
 
 namespace qj {
 namespace {
-struct DecodedImage {
-    std::vector<BYTE> pixels;
-    UINT nativeWidth{}, nativeHeight{};
-    UINT decodedWidth{}, decodedHeight{};
-};
-DecodedImage DecodeImageFile(const fs::path& path, SIZE targetSize) {
-    ComPtr<IWICImagingFactory> factory;
-    Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-        L"初始化图片解码器失败");
-    ComPtr<IWICBitmapDecoder> decoder;
-    Check(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder),
-        L"无法打开图片，请检查文件及 Windows 图片解码器");
-    ComPtr<IWICBitmapFrameDecode> frame;
-    Check(decoder->GetFrame(0, &frame), L"读取图片首帧失败");
-    ComPtr<IWICBitmapSource> source = frame;
-    ComPtr<IWICMetadataQueryReader> metadata;
-    if (SUCCEEDED(frame->GetMetadataQueryReader(&metadata))) {
-        PROPVARIANT orientation{};
-        if ((SUCCEEDED(metadata->GetMetadataByName(L"/app1/ifd/{ushort=274}", &orientation)) ||
-            SUCCEEDED(metadata->GetMetadataByName(L"/ifd/{ushort=274}", &orientation))) &&
-            orientation.vt == VT_UI2 && orientation.uiVal >= 2 && orientation.uiVal <= 8) {
-            // Apply the EXIF orientation before calculating the display size.
-            constexpr WICBitmapTransformOptions transforms[] = {
-                WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
-                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal),
-                WICBitmapTransformRotate90,
-                static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal),
-                WICBitmapTransformRotate270
-            };
-            const auto transform = transforms[orientation.uiVal - 2];
-            PropVariantClear(&orientation);
-            ComPtr<IWICBitmapFlipRotator> rotated;
-            Check(factory->CreateBitmapFlipRotator(&rotated), L"初始化图片方向失败");
-            Check(rotated->Initialize(source.Get(), transform), L"调整图片方向失败");
-            source = rotated;
-        } else PropVariantClear(&orientation);
-    }
-    UINT nativeWidth{}, nativeHeight{};
-    Check(source->GetSize(&nativeWidth, &nativeHeight), L"读取图片尺寸失败");
-    constexpr UINT maxPixels = 64'000'000;
-    if (!nativeWidth || !nativeHeight || nativeWidth > 32767 || nativeHeight > 32767 || nativeWidth > maxPixels / nativeHeight)
-        throw Failure(L"图片尺寸无效或超过 6400 万像素", E_INVALIDARG);
-    UINT decodeWidth = nativeWidth, decodeHeight = nativeHeight;
-    if (targetSize.cx > 0 && targetSize.cy > 0) {
-        if (nativeWidth > static_cast<UINT>(targetSize.cx) && nativeHeight > static_cast<UINT>(targetSize.cy)) {
-            const double scale = std::max(static_cast<double>(targetSize.cx) / nativeWidth,
-                static_cast<double>(targetSize.cy) / nativeHeight);
-            if (scale < 1.0) {
-                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
-                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
-            }
-        } else {
-            const UINT maxSingleAxis = static_cast<UINT>(std::max(targetSize.cx, targetSize.cy)) * 2U;
-            const UINT longest = std::max(nativeWidth, nativeHeight);
-            if (maxSingleAxis > 0 && longest > maxSingleAxis) {
-                const double scale = static_cast<double>(maxSingleAxis) / longest;
-                decodeWidth = std::clamp(static_cast<UINT>(std::lround(nativeWidth * scale)), 1U, nativeWidth);
-                decodeHeight = std::clamp(static_cast<UINT>(std::lround(nativeHeight * scale)), 1U, nativeHeight);
-            }
-        }
-    }
-    if (decodeWidth < nativeWidth || decodeHeight < nativeHeight) {
-        ComPtr<IWICBitmapScaler> scaler;
-        Check(factory->CreateBitmapScaler(&scaler), L"初始化图片缩放器失败");
-        Check(scaler->Initialize(source.Get(), decodeWidth, decodeHeight, WICBitmapInterpolationModeHighQualityCubic),
-            L"缩放图片失败");
-        source = scaler;
-    }
-    ComPtr<IWICFormatConverter> converter;
-    Check(factory->CreateFormatConverter(&converter), L"初始化图片像素转换失败");
-    Check(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
-        nullptr, 0, WICBitmapPaletteTypeCustom), L"转换图片像素失败");
-    const UINT stride = decodeWidth * 4;
-    const UINT bytes = stride * decodeHeight;
-    std::vector<BYTE> pixels(bytes);
-    Check(converter->CopyPixels(nullptr, stride, bytes, pixels.data()), L"解码图片失败");
-    return {std::move(pixels), nativeWidth, nativeHeight, decodeWidth, decodeHeight};
-}
 std::atomic<bool> g_mediaFoundationStarted{false};
 
 ComPtr<IDXGIAdapter1> FindPrimaryMonitorAdapter() {
@@ -514,23 +434,13 @@ void Player::ShareGraphicsFrom(const Player& other) {
 }
 
 bool Player::MatchesPrimaryAdapter() const {
-    if (IsImage() || !hasAdapterLuid_ || !device_) return true;
+    if (!hasAdapterLuid_ || !device_) return true;
     const auto primary = FindPrimaryMonitorAdapter();
     if (!primary) return true;
     DXGI_ADAPTER_DESC1 desc{};
     if (FAILED(primary->GetDesc1(&desc))) return true;
     return desc.AdapterLuid.LowPart == adapterLuid_.LowPart &&
         desc.AdapterLuid.HighPart == adapterLuid_.HighPart;
-}
-
-SIZE Player::TargetOutputSize() const {
-    RECT client{};
-    if (window_ && GetClientRect(window_, &client) && client.right > client.left && client.bottom > client.top)
-        return {client.right - client.left, client.bottom - client.top};
-    MONITORINFO monitor{sizeof(monitor)};
-    if (GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor))
-        return {monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top};
-    return {};
 }
 
 void Player::Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
@@ -549,52 +459,6 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     audioPipelineActive_ = wantAudioModule;
     muted_ = muted || temporarilyMuted;
     startTime_ = startTime > 0.05 ? startTime : 0.0;
-
-    if (qj::IsImage(path)) {
-        sharedComposition.Reset();
-        sharedDevice.Reset();
-        isImagePath_ = true;
-        imagePath_ = path;
-        const auto targetSize = TargetOutputSize();
-        if (!controller) {
-            try { OpenImage(path, targetSize); }
-            catch (const std::bad_alloc&) { throw Failure(L"图片解码所需内存不足", E_OUTOFMEMORY); }
-            Resize();
-            return;
-        }
-        auto state = std::make_shared<ImageDecodeState>();
-        imageDecode_ = state;
-        std::thread([state, controller, generation, path, targetSize]() {
-            const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            const bool comInitialized = SUCCEEDED(init);
-            try {
-                if (FAILED(init) && init != RPC_E_CHANGED_MODE)
-                    throw Failure(L"初始化图片解码组件失败", init);
-                auto decoded = DecodeImageFile(path, targetSize);
-                if (!state->canceled.load()) {
-                    std::lock_guard guard(state->lock);
-                    state->pixels = std::move(decoded.pixels);
-                    state->width = decoded.nativeWidth;
-                    state->height = decoded.nativeHeight;
-                    state->decodedWidth = decoded.decodedWidth;
-                    state->decodedHeight = decoded.decodedHeight;
-                }
-            } catch (const Failure& error) {
-                std::lock_guard guard(state->lock);
-                state->error = error;
-            } catch (const std::bad_alloc&) {
-                std::lock_guard guard(state->lock);
-                state->error = Failure(L"图片解码所需内存不足", E_OUTOFMEMORY);
-            } catch (const std::exception&) {
-                std::lock_guard guard(state->lock);
-                state->error = Failure(L"解码图片失败", E_FAIL);
-            }
-            if (comInitialized) CoUninitialize();
-            if (!state->canceled.load())
-                PostMessageW(controller, MsgImageReady, generation, 0);
-        }).detach();
-        return;
-    }
 
     EnsureMediaFoundation();
 
@@ -705,117 +569,6 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     Check(hr, L"打开视频失败");
 }
 
-void Player::OpenImage(const fs::path& path, SIZE targetSize) {
-    auto decoded = DecodeImageFile(path, targetSize);
-    InvalidateImageCache();
-    imagePixels_ = std::move(decoded.pixels);
-    imagePath_ = path;
-    isImagePath_ = true;
-    width_ = decoded.nativeWidth;
-    height_ = decoded.nativeHeight;
-    decodedWidth_ = decoded.decodedWidth;
-    decodedHeight_ = decoded.decodedHeight;
-    ready_ = true;
-}
-
-void Player::FinishImageDecode() {
-    auto state = std::move(imageDecode_);
-    if (!state) return;
-    std::lock_guard guard(state->lock);
-    if (state->error) throw *state->error;
-    InvalidateImageCache();
-    imagePixels_ = std::move(state->pixels);
-    width_ = state->width;
-    height_ = state->height;
-    decodedWidth_ = state->decodedWidth;
-    decodedHeight_ = state->decodedHeight;
-    ready_ = !imagePixels_.empty();
-    Resize();
-}
-
-void Player::InvalidateImageCache() const {
-    if (cachedBitmap_) {
-        DeleteObject(cachedBitmap_);
-        cachedBitmap_ = nullptr;
-    }
-    cachedWidth_ = cachedHeight_ = 0;
-}
-
-void Player::RenderImageToDc(HDC dc, RECT destination) const {
-    const LONG w = destination.right - destination.left;
-    const LONG h = destination.bottom - destination.top;
-    if (imagePixels_.empty() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
-    int x{}, y{}, sourceW = static_cast<int>(decodedWidth_), sourceH = static_cast<int>(decodedHeight_);
-    if (fit_ == FitMode::Fill) {
-        const auto crop = FillCrop(decodedWidth_, decodedHeight_, static_cast<UINT>(w), static_cast<UINT>(h));
-        x = static_cast<int>(crop.left * static_cast<float>(decodedWidth_));
-        y = static_cast<int>(crop.top * static_cast<float>(decodedHeight_));
-        sourceW = std::max(1, static_cast<int>(crop.right * static_cast<float>(decodedWidth_)) - x);
-        sourceH = std::max(1, static_cast<int>(crop.bottom * static_cast<float>(decodedHeight_)) - y);
-    } else if (fit_ == FitMode::Fit) {
-        FillRect(dc, &destination, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        const double scale = std::min(static_cast<double>(w) / decodedWidth_, static_cast<double>(h) / decodedHeight_);
-        const LONG drawW = std::max(1L, static_cast<LONG>(decodedWidth_ * scale));
-        const LONG drawH = std::max(1L, static_cast<LONG>(decodedHeight_ * scale));
-        destination.left += (w - drawW) / 2;
-        destination.top += (h - drawH) / 2;
-        destination.right = destination.left + drawW;
-        destination.bottom = destination.top + drawH;
-    }
-    const LONG destW = destination.right - destination.left;
-    const LONG destH = destination.bottom - destination.top;
-    BITMAPINFO bitmap{};
-    bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmap.bmiHeader.biWidth = static_cast<LONG>(decodedWidth_);
-    bitmap.bmiHeader.biHeight = -static_cast<LONG>(decodedHeight_);
-    bitmap.bmiHeader.biPlanes = 1;
-    bitmap.bmiHeader.biBitCount = 32;
-    bitmap.bmiHeader.biCompression = BI_RGB;
-    SetStretchBltMode(dc, sourceW == destW && sourceH == destH ? COLORONCOLOR : HALFTONE);
-    if (sourceW != destW || sourceH != destH) SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchDIBits(dc, destination.left, destination.top, destW, destH,
-        x, y, sourceW, sourceH, imagePixels_.data(), &bitmap, DIB_RGB_COLORS, SRCCOPY);
-}
-
-void Player::PaintImage(HDC dc, RECT destination, const RECT* clip) const {
-    const LONG w = destination.right - destination.left;
-    const LONG h = destination.bottom - destination.top;
-    if (imagePixels_.empty() || !decodedWidth_ || !decodedHeight_ || w <= 0 || h <= 0) return;
-
-    RECT target = destination;
-    if (clip && !IntersectRect(&target, &destination, clip)) return;
-
-    if (!cachedBitmap_ || cachedWidth_ != w || cachedHeight_ != h || cachedFit_ != fit_) {
-        InvalidateImageCache();
-        HDC memDc = CreateCompatibleDC(dc);
-        HBITMAP bitmap = memDc ? CreateCompatibleBitmap(dc, w, h) : nullptr;
-        if (memDc && bitmap) {
-            const HGDIOBJ previous = SelectObject(memDc, bitmap);
-            RenderImageToDc(memDc, RECT{0, 0, w, h});
-            SelectObject(memDc, previous);
-            cachedBitmap_ = bitmap;
-            cachedWidth_ = w;
-            cachedHeight_ = h;
-            cachedFit_ = fit_;
-        } else {
-            if (bitmap) DeleteObject(bitmap);
-        }
-        if (memDc) DeleteDC(memDc);
-    }
-
-    if (cachedBitmap_) {
-        if (HDC memDc = CreateCompatibleDC(dc)) {
-            const HGDIOBJ previous = SelectObject(memDc, cachedBitmap_);
-            BitBlt(dc, target.left, target.top, target.right - target.left, target.bottom - target.top,
-                memDc, target.left - destination.left, target.top - destination.top, SRCCOPY);
-            SelectObject(memDc, previous);
-            DeleteDC(memDc);
-            return;
-        }
-    }
-    RenderImageToDc(dc, destination);
-}
-
 void Player::Ready() {
     if (ready_) return;
     Check(engine_->GetNativeVideoSize(&width_, &height_), L"读取视频尺寸失败");
@@ -868,18 +621,6 @@ bool Player::HandlePlaybackEvent(DWORD event) {
 }
 
 void Player::Resize(bool forceCommit) {
-    if (IsImage()) {
-        if (window_ && !imagePixels_.empty()) {
-            const auto target = TargetOutputSize();
-            if ((decodedWidth_ < width_ || decodedHeight_ < height_) &&
-                (target.cx > static_cast<LONG>(decodedWidth_) || target.cy > static_cast<LONG>(decodedHeight_)) &&
-                IsFile(imagePath_)) {
-                try { OpenImage(imagePath_, target); } catch (...) {}
-            }
-            InvalidateRect(window_, nullptr, FALSE);
-        }
-        return;
-    }
     if (!extended_ || !width_ || !height_) return;
     RECT destination{};
     GetClientRect(window_, &destination);
@@ -952,29 +693,18 @@ void Player::SetSpeed(int speed) {
     }
 }
 
-void Player::UpdateImagePath(const fs::path& path) {
-    if (isImagePath_ && !path.empty()) imagePath_ = path;
-}
-
 void Player::SetFit(FitMode fit) {
     if (fit_ == fit) return;
     const auto previous = fit_;
     fit_ = fit;
-    if (IsImage()) InvalidateImageCache();
     try { Resize(); }
     catch (...) {
         fit_ = previous;
-        if (IsImage()) InvalidateImageCache();
         throw;
     }
 }
 
 void Player::Close() {
-    if (imageDecode_) {
-        imageDecode_->canceled.store(true);
-        imageDecode_.reset();
-    }
-    InvalidateImageCache();
     if (notify_) notify_->Detach();
     if (engine_) engine_->Shutdown();
     extended_.Reset(); engine_.Reset(); notify_.Reset();
@@ -985,10 +715,7 @@ void Player::Close() {
     adapterName_.clear();
     adapterLuid_ = {};
     hasAdapterLuid_ = false;
-    imagePath_.clear();
-    std::vector<BYTE>().swap(imagePixels_);
-    window_ = nullptr; ready_ = false; paused_ = false; isImagePath_ = false; width_ = height_ = 0;
-    decodedWidth_ = decodedHeight_ = 0;
+    window_ = nullptr; ready_ = false; paused_ = false; width_ = height_ = 0;
     lastVideoWidth_ = lastVideoHeight_ = 0;
     lastVideoFit_ = FitMode::Fill;
     videoStreamConfigured_ = false;

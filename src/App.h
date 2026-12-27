@@ -50,7 +50,7 @@ private:
     struct FolderSourceStatus {
         fs::path path;
         bool available{};
-        size_t imageCount{}, videoCount{};
+        size_t videoCount{};
     };
     struct LibraryScanResult {
         Settings settings;

@@ -11,7 +11,6 @@ inline constexpr int DefaultPlaybackSpeed = 100;
 inline constexpr int MaxSlideshowInterval = 1440;
 enum class FitMode { Fill, Fit, Stretch };
 enum class SlideshowMode { Sequential = 0, Random = 1 };
-enum class SlideshowScope { All = 0, ImagesOnly = 1, VideosOnly = 2 };
 struct WallpaperPreferences {
     bool mute{true};
     int volume{100};
@@ -50,7 +49,6 @@ struct Settings {
     bool muteOnOtherAudio{true};
     int slideshowInterval{};
     SlideshowMode slideshowMode{SlideshowMode::Sequential};
-    SlideshowScope slideshowScope{SlideshowScope::All};
     bool manualPaused{};
     FitMode fit{FitMode::Fill};
     std::vector<WallpaperOptions> wallpaperOptions;

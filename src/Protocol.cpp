@@ -25,8 +25,6 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         size_t rangeArgument{};
         int minRange2{-1}, maxRange2{-1};
         size_t rangeArgument2{};
-        int minRange3{-1}, maxRange3{-1};
-        size_t rangeArgument3{};
     };
     constexpr Definition definitions[] = {
         {L"import", CommandKind::Import, 1, MaxVideos},
@@ -46,7 +44,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"fullscreen", CommandKind::Fullscreen, 1, 1, 0, 1}, {L"coverage", CommandKind::Coverage, 1, 1, 0, 2},
         {L"battery-policy", CommandKind::BatteryPolicy, 1, 1, 0, 2},
         {L"mute-other-audio", CommandKind::MuteOnOtherAudio, 1, 1, 0, 1},
-        {L"slideshow", CommandKind::Slideshow, 3, 3, 0, 1440, 0, 0, 1, 1, 0, 2, 2},
+        {L"slideshow", CommandKind::Slideshow, 2, 2, 0, 1440, 0, 0, 1, 1},
         {L"next-wallpaper", CommandKind::NextWallpaper, 0, 0},
         {L"startup", CommandKind::Startup, 1, 1, 0, 1}, {L"fit", CommandKind::Fit, 1, 1, 0, 2},
         {L"video-mute", CommandKind::VideoMute, 2, 2, 0, 1, 1},
@@ -83,7 +81,6 @@ ParsedCommand ParseCommand(std::wstring_view text) {
     };
     if (found->maxRange >= 0) validateRange(found->rangeArgument, found->minRange, found->maxRange);
     if (found->maxRange2 >= 0) validateRange(found->rangeArgument2, found->minRange2, found->maxRange2);
-    if (found->maxRange3 >= 0) validateRange(found->rangeArgument3, found->minRange3, found->maxRange3);
     return result;
 }
 }
