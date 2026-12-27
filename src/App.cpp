@@ -5,7 +5,12 @@
 #include <wtsapi32.h>
 #include <powrprof.h>
 #include <dbt.h>
+#include <shlobj.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
 #include <strsafe.h>
+#include <cmath>
+#include <thread>
 #include <utility>
 
 namespace qj {
@@ -77,17 +82,87 @@ bool SameExecutableWindow(HWND window, const fs::path& expectedExecutable) {
     buffer.resize(length);
     return SameVideoPath(fs::path(buffer).lexically_normal(), expectedExecutable);
 }
+bool HasOtherActiveAudioSession(DWORD ownProcess) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
+        return false;
+    ComPtr<IMMDeviceCollection> devices;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices)
+        return false;
+    UINT deviceCount = 0;
+    if (FAILED(devices->GetCount(&deviceCount)) || deviceCount == 0)
+        return false;
+    for (UINT d = 0; d < deviceCount; ++d) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(devices->Item(d, &device)) || !device) continue;
+        ComPtr<IAudioSessionManager2> manager;
+        if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(manager.GetAddressOf()))) || !manager) continue;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        if (FAILED(manager->GetSessionEnumerator(&sessions)) || !sessions) continue;
+        int sessionCount = 0;
+        if (FAILED(sessions->GetCount(&sessionCount))) continue;
+        for (int s = 0; s < sessionCount; ++s) {
+            ComPtr<IAudioSessionControl> control;
+            if (FAILED(sessions->GetSession(s, &control)) || !control) continue;
+            AudioSessionState state{};
+            if (FAILED(control->GetState(&state)) || state != AudioSessionStateActive) continue;
+            ComPtr<IAudioSessionControl2> control2;
+            if (FAILED(control.As(&control2)) || !control2) continue;
+            if (control2->IsSystemSoundsSession() == S_OK) continue;
+            DWORD pid = 0;
+            if (FAILED(control2->GetProcessId(&pid)) || pid == 0 || pid == ownProcess) continue;
+            ComPtr<ISimpleAudioVolume> volume;
+            if (SUCCEEDED(control.As(&volume)) && volume) {
+                BOOL muted = FALSE;
+                float level = 1.0f;
+                if (SUCCEEDED(volume->GetMute(&muted)) && muted) continue;
+                if (SUCCEEDED(volume->GetMasterVolume(&level)) && level <= 0.001f) continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+void RevealInExplorerNative(const fs::path& path) {
+    if (IsFile(path)) {
+        if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(path.c_str())) {
+            const HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+            ILFree(pidl);
+            if (SUCCEEDED(hr)) return;
+        }
+        const auto parent = path.parent_path();
+        if (!parent.empty() && IsDirectory(parent))
+            ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (IsDirectory(path)) {
+        ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+std::wstring FormatSpeedSuffix(int speed) {
+    if (speed == DefaultPlaybackSpeed) return {};
+    const int whole = speed / 100;
+    const int frac = speed % 100;
+    std::wstring text = L" · " + std::to_wstring(whole) + L".";
+    if (frac % 10 == 0) text += std::to_wstring(frac / 10);
+    else {
+        if (frac < 10) text.push_back(L'0');
+        text += std::to_wstring(frac);
+    }
+    text.push_back(L'×');
+    return text;
+}
 }
 App::App(Options options) : options_(std::move(options)) {
     dataDirectory_ = options_.smoke ? options_.reportDirectory / L"data" :
         options_.dataDirectory.empty() ? DefaultDataDirectory() : options_.dataDirectory;
     settings_ = options_.smoke ? Settings{} : Settings::Load(dataDirectory_);
-    RebuildLibrary();
+    ReconcileLibrary(!options_.smoke, true);
     policy_.manual = settings_.manualPaused;
     policy_.pauseFullscreen = settings_.pauseFullscreen;
     icon_ = MakeIcon();
 }
 App::~App() {
+    alive_->store(false, std::memory_order_release);
     UpdateWinEventHooks(false);
     Stop(false);
     if (policyTimerActive_ && controller_) KillTimer(controller_, PolicyTimer);
@@ -183,10 +258,12 @@ std::wstring App::Status() const {
     case PauseReason::WindowCovered: return L"已自动暂停 · 主屏被窗口覆盖";
     default: {
         const auto prefs = settings_.PreferencesFor(PlaybackPath());
+        const auto speedSuffix = FormatSpeedSuffix(prefs.speed);
         const auto audioSuffix = !prefs.AudioEnabled() ? L" · 静音循环" :
+            otherAudioMuted_ ? L" · 已自动静音（其他应用正在播放音频）" :
             prefs.volume < 100 ? L" · 音量 " + std::to_wstring(prefs.volume) + L"% · 循环播放" :
             L" · 循环播放";
-        return L"正在播放 · " + std::to_wstring(player_->Width()) + L" × " + std::to_wstring(player_->Height()) + audioSuffix;
+        return L"正在播放 · " + std::to_wstring(player_->Width()) + L" × " + std::to_wstring(player_->Height()) + speedSuffix + audioSuffix;
     }
     }
 }
@@ -194,17 +271,24 @@ void App::UpdateUi() { statusDirty_ = true; UpdateTray(); }
 bool App::InLibrary(const fs::path& path) const {
     return std::any_of(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
 }
-void App::RebuildLibrary() {
-    std::vector<fs::path> resolved;
-    std::vector<FolderSourceStatus> statuses;
+void App::BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& resolved,
+    std::vector<FolderSourceStatus>& statuses, std::vector<bool>& standaloneAvailable, size_t& libraryTruncated) {
+    resolved.clear();
+    statuses.clear();
+    standaloneAvailable.clear();
+    libraryTruncated = 0;
     const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
         return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
     };
-    for (const auto& entry : settings_.videos) {
-        if (!contains(resolved, entry) && resolved.size() < MaxVideos)
-            resolved.push_back(entry);
+    standaloneAvailable.reserve(settings.videos.size());
+    for (const auto& entry : settings.videos) {
+        standaloneAvailable.push_back(IsFile(entry));
+        if (!contains(resolved, entry)) {
+            if (resolved.size() < MaxVideos) resolved.push_back(entry);
+            else ++libraryTruncated;
+        }
     }
-    for (const auto& folder : settings_.folders) {
+    for (const auto& folder : settings.folders) {
         FolderSourceStatus status{folder, false, 0, 0};
         if (IsDirectory(folder) && !IsReparsePoint(folder)) {
             status.available = true;
@@ -237,18 +321,366 @@ void App::RebuildLibrary() {
                 return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
             });
             for (const auto& file : found) {
-                if (contains(settings_.excluded, file)) continue;
+                if (contains(settings.excluded, file)) continue;
                 if (IsImage(file)) ++status.imageCount;
                 else ++status.videoCount;
-                if (!contains(resolved, file) && resolved.size() < MaxVideos)
-                    resolved.push_back(file);
+                if (!contains(resolved, file)) {
+                    if (resolved.size() < MaxVideos) resolved.push_back(file);
+                    else ++libraryTruncated;
+                }
             }
         }
         statuses.push_back(std::move(status));
     }
-    resolvedVideos_ = std::move(resolved);
-    folderStatuses_ = std::move(statuses);
+}
+void App::RebuildLibrary() {
+    BuildLibraryIndex(settings_, resolvedVideos_, folderStatuses_, standaloneAvailable_, libraryTruncated_);
+    ++libraryMutationSeq_;
     statusDirty_ = true;
+}
+App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending, fs::path nextFailed) {
+    bool changed = false;
+    bool clearFailedError = false;
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    const auto isUnderAnyFolder = [&](const fs::path& file) {
+        return std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(file, folder); });
+    };
+    const auto transferPreferences = [&](const fs::path& from, const fs::path& to) {
+        if (SameVideoPath(from, to)) return;
+        if (next.HasPreferences(from)) {
+            const auto prefs = next.PreferencesFor(from);
+            if (!next.HasPreferences(to)) {
+                next.SetPreferences(to, prefs, false);
+                changed = true;
+            }
+            next.ForgetPreferences(from);
+            changed = true;
+        }
+    };
+    const auto migrateRuntimePath = [&](const fs::path& from, const fs::path& to) {
+        if (SameVideoPath(from, to)) return;
+        if (!next.active.empty() && SameVideoPath(next.active, from)) {
+            next.active = to;
+            changed = true;
+        }
+        if (!nextPending.empty() && SameVideoPath(nextPending, from)) {
+            nextPending = to;
+        }
+        if (!nextFailed.empty() && SameVideoPath(nextFailed, from)) {
+            nextFailed.clear();
+            clearFailedError = true;
+        }
+    };
+
+    // Phase 1: Reconcile renamed or moved folder sources via NTFS File ID.
+    std::vector<std::pair<fs::path, fs::path>> rebasedFolders;
+    std::vector<fs::path> updatedFolders;
+    updatedFolders.reserve(next.folders.size());
+    for (const auto& folder : next.folders) {
+        fs::path target = folder;
+        if (!IsDirectory(folder) || IsReparsePoint(folder)) {
+            const auto id = next.IdentityFor(folder, true);
+            if (id.valid) {
+                const auto resolved = ResolveFileByIdentity(id, true, folder);
+                if (!resolved.empty() && !SameVideoPath(resolved, folder)) {
+                    target = resolved;
+                    rebasedFolders.emplace_back(folder, resolved);
+                    next.RenameIdentity(folder, resolved, true);
+                    changed = true;
+                }
+            }
+        }
+        if (!contains(updatedFolders, target)) updatedFolders.push_back(std::move(target));
+        else changed = true;
+    }
+    next.folders = std::move(updatedFolders);
+    for (const auto& [oldFolder, newFolder] : rebasedFolders) {
+        if (!next.active.empty() && IsPathUnderFolder(next.active, oldFolder)) {
+            next.active = RebasePathUnderFolder(next.active, oldFolder, newFolder);
+            changed = true;
+        }
+        if (!nextPending.empty() && IsPathUnderFolder(nextPending, oldFolder))
+            nextPending = RebasePathUnderFolder(nextPending, oldFolder, newFolder);
+        if (!nextFailed.empty() && IsPathUnderFolder(nextFailed, oldFolder)) {
+            nextFailed.clear();
+            clearFailedError = true;
+        }
+        std::vector<fs::path> updatedExcluded;
+        updatedExcluded.reserve(next.excluded.size());
+        for (const auto& entry : next.excluded) {
+            const auto rebased = IsPathUnderFolder(entry, oldFolder) ? RebasePathUnderFolder(entry, oldFolder, newFolder) : entry;
+            if (!contains(updatedExcluded, rebased)) updatedExcluded.push_back(rebased);
+        }
+        next.excluded = std::move(updatedExcluded);
+        std::vector<WallpaperOptions> updatedOptions;
+        updatedOptions.reserve(next.wallpaperOptions.size());
+        for (const auto& opt : next.wallpaperOptions) {
+            if (!IsPathUnderFolder(opt.path, oldFolder)) {
+                updatedOptions.push_back(opt);
+                continue;
+            }
+            const auto rebased = RebasePathUnderFolder(opt.path, oldFolder, newFolder);
+            const auto existing = std::find_if(updatedOptions.begin(), updatedOptions.end(),
+                [&](const WallpaperOptions& item) { return SameVideoPath(item.path, rebased); });
+            if (existing == updatedOptions.end()) updatedOptions.push_back({rebased, opt.preferences});
+        }
+        next.wallpaperOptions = std::move(updatedOptions);
+        std::vector<FileIdentityEntry> updatedFileIds;
+        updatedFileIds.reserve(next.fileIds.size());
+        for (const auto& entry : next.fileIds) {
+            if (entry.directory || !IsPathUnderFolder(entry.path, oldFolder)) {
+                updatedFileIds.push_back(entry);
+                continue;
+            }
+            const auto rebased = RebasePathUnderFolder(entry.path, oldFolder, newFolder);
+            const auto existing = std::find_if(updatedFileIds.begin(), updatedFileIds.end(),
+                [&](const FileIdentityEntry& item) { return !item.directory && SameVideoPath(item.path, rebased); });
+            if (existing == updatedFileIds.end()) updatedFileIds.push_back({rebased, false, entry.identity});
+        }
+        next.fileIds = std::move(updatedFileIds);
+        std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, newFolder); });
+    }
+
+    // Phase 2: Reconcile renamed or moved standalone files via NTFS File ID (auto-follow on same volume).
+    std::vector<fs::path> updatedVideos;
+    updatedVideos.reserve(next.videos.size());
+    for (const auto& file : next.videos) {
+        if (IsFile(file)) {
+            if (!contains(updatedVideos, file)) updatedVideos.push_back(file);
+            continue;
+        }
+        const auto id = next.IdentityFor(file, false);
+        fs::path resolved;
+        if (id.valid) {
+            const auto candidate = ResolveFileByIdentity(id, false, file);
+            if (!candidate.empty() && !SameVideoPath(candidate, file) && IsImage(file) == IsImage(candidate))
+                resolved = candidate;
+        }
+        if (resolved.empty()) {
+            if (!contains(updatedVideos, file)) updatedVideos.push_back(file);
+            continue;
+        }
+        changed = true;
+        if (isUnderAnyFolder(resolved)) {
+            std::erase_if(next.excluded, [&](const fs::path& entry) { return SameVideoPath(entry, resolved); });
+            transferPreferences(file, resolved);
+            next.RenameIdentity(file, resolved, false);
+            migrateRuntimePath(file, resolved);
+        } else if (contains(updatedVideos, resolved) ||
+            std::any_of(next.videos.begin(), next.videos.end(), [&](const fs::path& existing) {
+                return !SameVideoPath(existing, file) && SameVideoPath(existing, resolved);
+            })) {
+            next.ForgetPreferences(file);
+            next.ForgetIdentity(file, false);
+            migrateRuntimePath(file, resolved);
+        } else {
+            updatedVideos.push_back(resolved);
+            transferPreferences(file, resolved);
+            next.RenameIdentity(file, resolved, false);
+            migrateRuntimePath(file, resolved);
+        }
+    }
+    next.videos = std::move(updatedVideos);
+
+    // Phase 3: Reconcile folder-tracked files via NTFS File ID ONLY when still inside an added folder.
+    std::vector<fs::path> folderTracked;
+    const auto collectTracked = [&](const fs::path& path) {
+        if (path.empty() || contains(next.videos, path) || contains(folderTracked, path)) return;
+        folderTracked.push_back(path);
+    };
+    collectTracked(next.active);
+    collectTracked(nextPending);
+    for (const auto& opt : next.wallpaperOptions) collectTracked(opt.path);
+    for (const auto& entry : next.excluded) collectTracked(entry);
+    for (const auto& oldPath : folderTracked) {
+        if (IsFile(oldPath)) continue;
+        const auto id = next.IdentityFor(oldPath, false);
+        if (!id.valid) continue;
+        const auto resolved = ResolveFileByIdentity(id, false, oldPath);
+        if (resolved.empty() || SameVideoPath(resolved, oldPath) || IsImage(oldPath) != IsImage(resolved))
+            continue;
+        // Folder wallpapers moved outside all added folders do NOT follow.
+        if (!isUnderAnyFolder(resolved)) continue;
+        changed = true;
+        transferPreferences(oldPath, resolved);
+        const auto excludedIt = std::find_if(next.excluded.begin(), next.excluded.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, oldPath); });
+        if (excludedIt != next.excluded.end()) {
+            if (contains(next.excluded, resolved)) next.excluded.erase(excludedIt);
+            else *excludedIt = resolved;
+        }
+        next.RenameIdentity(oldPath, resolved, false);
+        migrateRuntimePath(oldPath, resolved);
+    }
+
+    // Phase 4: Scan folders with the updated settings to build resolved library and folder availability.
+    std::vector<fs::path> resolved;
+    std::vector<FolderSourceStatus> statuses;
+    std::vector<bool> standaloneAvailable;
+    size_t libraryTruncated{};
+    BuildLibraryIndex(next, resolved, statuses, standaloneAvailable, libraryTruncated);
+    const auto inResolved = [&](const fs::path& path) {
+        return std::any_of(resolved.begin(), resolved.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+    };
+
+    // Phase 5: Prune orphaned folder metadata for available folders, and backfill missing File IDs.
+    const auto isUnderUnavailableFolder = [&](const fs::path& path) {
+        return std::any_of(statuses.begin(), statuses.end(), [&](const FolderSourceStatus& status) {
+            return !status.available && IsPathUnderFolder(path, status.path);
+        });
+    };
+    const auto removedPrefs = std::erase_if(next.wallpaperOptions, [&](const WallpaperOptions& opt) {
+        if (contains(next.videos, opt.path) || inResolved(opt.path) || contains(next.excluded, opt.path)) return false;
+        return !isUnderUnavailableFolder(opt.path);
+    });
+    if (removedPrefs > 0) changed = true;
+    const auto removedExcluded = std::erase_if(next.excluded, [&](const fs::path& entry) {
+        if (contains(next.videos, entry)) return true;
+        if (isUnderUnavailableFolder(entry)) return false;
+        return !isUnderAnyFolder(entry) || !IsFile(entry);
+    });
+    if (removedExcluded > 0) changed = true;
+
+    const bool activeMissing = !next.active.empty() && !inResolved(next.active);
+    const bool pendingMissing = !nextPending.empty() && !inResolved(nextPending);
+    if (activeMissing) {
+        next.active.clear();
+        if (nextPending.empty() || pendingMissing) next.manualPaused = false;
+        changed = true;
+    }
+
+    // Skip repeated CreateFileW/FileIdInfo probes when a valid File ID is already cached for an existing path.
+    const auto captureIdIfMissing = [&](const fs::path& path, bool directory) {
+        if (path.empty()) return;
+        if (directory ? (!IsDirectory(path) || IsReparsePoint(path)) : !IsFile(path)) return;
+        if (next.IdentityFor(path, directory).valid) return;
+        if (const auto id = ReadFileIdentity(path, directory); id.valid && next.SetIdentity(path, directory, id))
+            changed = true;
+    };
+    for (const auto& folder : next.folders) captureIdIfMissing(folder, true);
+    for (const auto& file : next.videos) captureIdIfMissing(file, false);
+    captureIdIfMissing(next.active, false);
+    if (!pendingMissing) captureIdIfMissing(nextPending, false);
+    for (const auto& opt : next.wallpaperOptions) captureIdIfMissing(opt.path, false);
+    for (const auto& entry : next.excluded) captureIdIfMissing(entry, false);
+
+    const auto removedIds = std::erase_if(next.fileIds, [&](const FileIdentityEntry& entry) {
+        if (!entry.identity.valid) return true;
+        if (entry.directory) return !contains(next.folders, entry.path);
+        if (!next.active.empty() && SameVideoPath(next.active, entry.path)) return false;
+        if (!pendingMissing && !nextPending.empty() && SameVideoPath(nextPending, entry.path)) return false;
+        if (contains(next.videos, entry.path) || contains(next.excluded, entry.path)) return false;
+        return !next.HasPreferences(entry.path);
+    });
+    if (removedIds > 0) changed = true;
+
+    return {std::move(next), std::move(resolved), std::move(statuses), std::move(standaloneAvailable),
+        libraryTruncated, std::move(nextPending), std::move(nextFailed), changed, clearFailedError, 0};
+}
+void App::ApplyReconcileResult(LibraryScanResult&& result, bool persistChanges, bool ignoreSaveFailure) {
+    const auto previousActive = settings_.active;
+    const auto previousPending = pendingVideo_;
+    if (persistChanges && result.changed) {
+        try {
+            result.settings.Save(dataDirectory_);
+        } catch (...) {
+            if (!ignoreSaveFailure) throw;
+        }
+    }
+    settings_ = std::move(result.settings);
+    resolvedVideos_ = std::move(result.resolvedVideos);
+    folderStatuses_ = std::move(result.folderStatuses);
+    standaloneAvailable_ = std::move(result.standaloneAvailable);
+    libraryTruncated_ = result.libraryTruncated;
+    pendingVideo_ = std::move(result.pendingVideo);
+    ++libraryMutationSeq_;
+
+    if (result.clearFailedError || (!result.failedVideo.empty() && !InLibrary(result.failedVideo))) {
+        failedVideo_.clear();
+        lastError_.clear();
+        failedVideoMissing_ = false;
+    } else {
+        failedVideo_ = std::move(result.failedVideo);
+    }
+
+    // Keep live static image player's cached path in sync after an in-place rename.
+    const auto& currentPlayback = PlaybackPath();
+    if (!currentPlayback.empty() && player_ && player_->IsImage())
+        player_->UpdateImagePath(currentPlayback);
+    if (HasRetainedWallpaper() && retained_.player && retained_.player->IsImage() && !settings_.active.empty())
+        retained_.player->UpdateImagePath(settings_.active);
+
+    const bool activeMissing = !previousActive.empty() && settings_.active.empty();
+    const bool pendingMissing = !previousPending.empty() && !InLibrary(pendingVideo_);
+    if (activeMissing) DiscardRetainedWallpaper();
+    if (pendingMissing) {
+        pendingVideo_.clear();
+        const bool restored = RestoreRetainedWallpaper();
+        if (restored) {
+            const auto prefs = settings_.PreferencesFor(settings_.active);
+            if (!player_->IsImage() && player_->HasAudioPipeline() != prefs.AudioEnabled())
+                ReloadAudioMode();
+            RefreshPolicy();
+        } else {
+            Stop(false);
+            if (!settings_.active.empty() && controller_) Apply(settings_.active);
+        }
+    } else if (activeMissing && pendingVideo_.empty()) {
+        Stop(false);
+        policy_.manual = settings_.manualPaused;
+    }
+    statusDirty_ = true;
+    if (controller_) UpdateTray();
+}
+void App::ReconcileLibrary(bool persistChanges, bool ignoreSaveFailure) {
+    auto result = ComputeReconcile(settings_, pendingVideo_, failedVideo_);
+    ApplyReconcileResult(std::move(result), persistChanges, ignoreSaveFailure);
+}
+void App::StartAsyncRescan() {
+    if (!controller_) {
+        ReconcileLibrary(true);
+        return;
+    }
+    if (asyncRescanRunning_) return;
+    asyncRescanRunning_ = true;
+    const uint64_t seq = libraryMutationSeq_;
+    auto settingsCopy = settings_;
+    auto pendingCopy = pendingVideo_;
+    auto failedCopy = failedVideo_;
+    const HWND controller = controller_;
+    auto alive = alive_;
+    auto slot = asyncRescanSlot_;
+    std::thread([seq, settingsCopy = std::move(settingsCopy), pendingCopy = std::move(pendingCopy),
+        failedCopy = std::move(failedCopy), controller, alive = std::move(alive), slot = std::move(slot)]() mutable {
+        try {
+            auto result = ComputeReconcile(std::move(settingsCopy), std::move(pendingCopy), std::move(failedCopy));
+            result.mutationSeq = seq;
+            if (alive->load(std::memory_order_acquire)) {
+                {
+                    std::lock_guard guard(slot->lock);
+                    slot->result = std::move(result);
+                }
+                PostMessageW(controller, MsgRescanReady, 0, 0);
+            }
+        } catch (...) {
+            if (alive->load(std::memory_order_acquire))
+                PostMessageW(controller, MsgRescanReady, 0, 0);
+        }
+    }).detach();
+}
+void App::CompleteAsyncRescan() {
+    asyncRescanRunning_ = false;
+    std::optional<LibraryScanResult> result;
+    {
+        std::lock_guard guard(asyncRescanSlot_->lock);
+        result = std::move(asyncRescanSlot_->result);
+        asyncRescanSlot_->result.reset();
+    }
+    if (!result || result->mutationSeq != libraryMutationSeq_) return;
+    ApplyReconcileResult(std::move(*result), true, true);
 }
 void App::Import(const std::vector<fs::path>& paths) {
     auto next = settings_;
@@ -283,6 +715,8 @@ void App::Import(const std::vector<fs::path>& paths) {
         } else {
             next.videos.push_back(absolute);
             next.SetPreferences(absolute, {}, false);
+            if (const auto id = ReadFileIdentity(absolute, false); id.valid)
+                next.SetIdentity(absolute, false, id);
             seen.push_back(absolute);
             if (firstAdded.empty()) firstAdded = absolute;
             ++result.added;
@@ -313,6 +747,8 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
         if (contains(next.folders, normalized)) { ++result.duplicate; continue; }
         if (next.folders.size() >= MaxFolders) { ++result.full; continue; }
         next.folders.push_back(normalized);
+        if (const auto id = ReadFileIdentity(normalized, true); id.valid)
+            next.SetIdentity(normalized, true, id);
         std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
         std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
         ++result.foldersAdded;
@@ -324,10 +760,108 @@ void App::AddFolders(const std::vector<fs::path>& folders) {
         for (const auto& path : resolvedVideos_) {
             if (!contains(previous, path)) ++result.added;
         }
+        result.truncated = libraryTruncated_;
     }
     importResult_ = result;
     statusDirty_ = true;
     if (wasEmpty && resolvedVideos_.size() == 1) Apply(resolvedVideos_.front());
+}
+void App::RelocateFolder(const fs::path& oldFolder, const fs::path& newFolder) {
+    const auto original = NormalizeFolderPath(oldFolder);
+    const auto replacement = NormalizeFolderPath(newFolder);
+    if (!IsDirectory(replacement) || IsReparsePoint(replacement))
+        throw Failure(L"选定的文件夹不可用，请重新选择。", HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    auto next = settings_;
+    const auto found = std::find_if(next.folders.begin(), next.folders.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, original); });
+    if (found == next.folders.end()) throw Failure(L"未找到该壁纸文件夹", E_INVALIDARG);
+    if (SameVideoPath(original, replacement)) {
+        ReconcileLibrary(true);
+        return;
+    }
+    if (std::any_of(next.folders.begin(), next.folders.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, replacement); }))
+        throw Failure(L"目标文件夹已在壁纸来源中。", E_INVALIDARG);
+
+    const auto contains = [](const std::vector<fs::path>& list, const fs::path& target) {
+        return std::any_of(list.begin(), list.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+    };
+    *found = replacement;
+    next.ForgetIdentity(original, true);
+    if (const auto id = ReadFileIdentity(replacement, true); id.valid)
+        next.SetIdentity(replacement, true, id);
+
+    auto nextPending = pendingVideo_;
+    auto nextFailed = failedVideo_;
+    bool clearFailed = false;
+    if (!next.active.empty() && IsPathUnderFolder(next.active, original))
+        next.active = RebasePathUnderFolder(next.active, original, replacement);
+    if (!nextPending.empty() && IsPathUnderFolder(nextPending, original))
+        nextPending = RebasePathUnderFolder(nextPending, original, replacement);
+    if (!nextFailed.empty() && IsPathUnderFolder(nextFailed, original)) {
+        nextFailed.clear();
+        clearFailed = true;
+    }
+
+    std::vector<fs::path> updatedExcluded;
+    updatedExcluded.reserve(next.excluded.size());
+    for (const auto& entry : next.excluded) {
+        const auto rebased = IsPathUnderFolder(entry, original) ? RebasePathUnderFolder(entry, original, replacement) : entry;
+        if (!contains(updatedExcluded, rebased)) updatedExcluded.push_back(rebased);
+    }
+    next.excluded = std::move(updatedExcluded);
+
+    std::vector<WallpaperOptions> updatedOptions;
+    updatedOptions.reserve(next.wallpaperOptions.size());
+    for (const auto& opt : next.wallpaperOptions) {
+        if (!IsPathUnderFolder(opt.path, original)) {
+            updatedOptions.push_back(opt);
+            continue;
+        }
+        const auto rebased = RebasePathUnderFolder(opt.path, original, replacement);
+        const auto existing = std::find_if(updatedOptions.begin(), updatedOptions.end(),
+            [&](const WallpaperOptions& item) { return SameVideoPath(item.path, rebased); });
+        if (existing == updatedOptions.end()) updatedOptions.push_back({rebased, opt.preferences});
+    }
+    next.wallpaperOptions = std::move(updatedOptions);
+
+    std::vector<FileIdentityEntry> updatedFileIds;
+    updatedFileIds.reserve(next.fileIds.size());
+    for (const auto& entry : next.fileIds) {
+        if (entry.directory || !IsPathUnderFolder(entry.path, original)) {
+            updatedFileIds.push_back(entry);
+            continue;
+        }
+        const auto rebased = RebasePathUnderFolder(entry.path, original, replacement);
+        const auto existing = std::find_if(updatedFileIds.begin(), updatedFileIds.end(),
+            [&](const FileIdentityEntry& item) { return !item.directory && SameVideoPath(item.path, rebased); });
+        if (existing == updatedFileIds.end()) updatedFileIds.push_back({rebased, false, entry.identity});
+    }
+    next.fileIds = std::move(updatedFileIds);
+    std::erase_if(next.videos, [&](const fs::path& file) { return IsPathUnderFolder(file, replacement); });
+
+    auto scan = ComputeReconcile(std::move(next), std::move(nextPending), std::move(nextFailed));
+    scan.changed = true;
+    if (clearFailed) scan.clearFailedError = true;
+    ApplyReconcileResult(std::move(scan), true, false);
+}
+void App::RestoreExcluded(const fs::path& path) {
+    const auto normalized = NormalizeWallpaperPath(path);
+    auto next = settings_;
+    const auto removed = std::erase_if(next.excluded,
+        [&](const fs::path& entry) { return SameVideoPath(entry, normalized); });
+    if (removed == 0) throw Failure(L"该壁纸不在已排除列表中。", E_INVALIDARG);
+    next.Save(dataDirectory_);
+    settings_ = std::move(next);
+    RebuildLibrary();
+}
+void App::RestoreAllExcluded() {
+    if (settings_.excluded.empty()) return;
+    auto next = settings_;
+    next.excluded.clear();
+    next.Save(dataDirectory_);
+    settings_ = std::move(next);
+    RebuildLibrary();
 }
 void App::RemoveFolder(const fs::path& folder) {
     const auto normalized = NormalizeFolderPath(folder);
@@ -337,10 +871,13 @@ void App::RemoveFolder(const fs::path& folder) {
     if (found == next.folders.end()) throw Failure(L"未找到该壁纸文件夹", E_INVALIDARG);
     const auto previous = resolvedVideos_;
     next.folders.erase(found);
+    next.ForgetIdentity(normalized, true);
     std::erase_if(next.excluded, [&](const fs::path& file) { return IsPathUnderFolder(file, normalized); });
     const auto oldSettings = settings_;
     const auto oldResolved = resolvedVideos_;
     const auto oldStatuses = folderStatuses_;
+    const auto oldStandaloneAvailable = standaloneAvailable_;
+    const auto oldTruncated = libraryTruncated_;
     settings_ = next;
     RebuildLibrary();
     const bool activeRemoved = !next.active.empty() && !InLibrary(next.active);
@@ -350,7 +887,10 @@ void App::RemoveFolder(const fs::path& folder) {
         if (pendingVideo_.empty()) next.manualPaused = false;
     }
     for (const auto& entry : previous) {
-        if (!InLibrary(entry)) next.ForgetPreferences(entry);
+        if (!InLibrary(entry)) {
+            next.ForgetPreferences(entry);
+            next.ForgetIdentity(entry, false);
+        }
     }
     try {
         next.Save(dataDirectory_);
@@ -358,6 +898,8 @@ void App::RemoveFolder(const fs::path& folder) {
         settings_ = oldSettings;
         resolvedVideos_ = oldResolved;
         folderStatuses_ = oldStatuses;
+        standaloneAvailable_ = oldStandaloneAvailable;
+        libraryTruncated_ = oldTruncated;
         throw;
     }
     settings_ = std::move(next);
@@ -412,6 +954,10 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     else if (!alreadyActive && pendingVideo_.empty() && wallpaper_ && IsWindow(wallpaper_) && player_->IsReady())
         RetainCurrentWallpaper();
     else Stop(false);
+    if (!alreadyActive) {
+        autoUnloadResumeTime_ = 0.0;
+        autoUnloadResumePath_.clear();
+    }
     pendingVideo_ = alreadyActive ? fs::path{} : requested;
     recoveryAttempts_ = 0;
     statusDirty_ = true;
@@ -429,6 +975,10 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     return true;
 }
 void App::OpenWallpaper(double startTime) {
+    if (!PlaybackPath().empty() && !IsFile(PlaybackPath())) {
+        ReconcileLibrary(true, true);
+        if (PlaybackPath().empty()) return;
+    }
     const auto& path = PlaybackPath();
     if (!IsFile(path)) throw Failure(L"找不到原壁纸文件，请重新定位。", MissingWallpaper);
     OpenWallpaperOn(FindDesktop(), startTime);
@@ -447,9 +997,9 @@ void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
         generation_ = ++lastGeneration_;
         const auto preferences = settings_.PreferencesFor(path);
         const bool wantMute = !preferences.AudioEnabled();
-        const bool tempMute = HasRetainedWallpaper() && preferences.AudioEnabled();
+        const bool tempMute = (HasRetainedWallpaper() && preferences.AudioEnabled()) || otherAudioMuted_;
         player_->Open(wallpaper_, controller_, generation_, path, wantMute, preferences.fit,
-            preferences.volume, tempMute, startTime);
+            preferences.volume, tempMute, startTime, preferences.speed);
         player_->SetPaused(currentReason_ != PauseReason::None);
         if (player_->IsImage()) {
             if (player_->IsReady()) {
@@ -531,21 +1081,26 @@ void App::CommitWallpaper() {
     if (!pendingVideo_.empty()) {
         auto next = settings_;
         next.active = pendingVideo_;
+        if (const auto id = ReadFileIdentity(next.active, false); id.valid)
+            next.SetIdentity(next.active, false, id);
         if (IsImage(next.active)) {
             next.manualPaused = false;
             policy_.manual = false;
         } else {
             const auto prefs = next.PreferencesFor(next.active);
             player_->SetVolume(prefs.volume);
-            player_->SetMuted(!prefs.AudioEnabled());
+            player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
+            player_->SetSpeed(prefs.speed);
         }
         next.Save(dataDirectory_);
         settings_ = std::move(next);
+        ++libraryMutationSeq_;
         pendingVideo_.clear();
     } else {
         const auto prefs = settings_.PreferencesFor(settings_.active);
         player_->SetVolume(prefs.volume);
-        player_->SetMuted(!prefs.AudioEnabled());
+        player_->SetMuted(!prefs.AudioEnabled() || otherAudioMuted_);
+        player_->SetSpeed(prefs.speed);
     }
     audioReloading_ = false;
     playbackReadyBy_ = 0;
@@ -556,11 +1111,14 @@ void App::CommitWallpaper() {
 void App::Stop(bool clearActive) {
     stopping_ = true;
     audioReloading_ = false;
+    otherAudioMuted_ = false;
     CloseLoadedWallpaper();
     DiscardRetainedWallpaper();
     stopping_ = false; desktopRecovery_ = DesktopRecovery::None; autoUnloaded_ = false;
     lastCoveringWindow_ = nullptr;
     if (clearActive) {
+        autoUnloadResumeTime_ = 0.0;
+        autoUnloadResumePath_.clear();
         pendingVideo_.clear(); settings_.active.clear(); failedVideo_.clear(); lastError_.clear(); lastCommandError_.clear();
         settings_.manualPaused = false; policy_.manual = false;
         Save(); UpdateUi();
@@ -593,7 +1151,7 @@ void App::FailPlayback(const Failure& error) {
     }
     ShowFailure(failure, true, failed);
 }
-void App::Save() { settings_.Save(dataDirectory_); }
+void App::Save() { settings_.Save(dataDirectory_); ++libraryMutationSeq_; }
 bool App::ShouldCheckDesktopCoverage() const {
     const auto& path = PlaybackPath();
     if (path.empty() || IsImage(path) || !settings_.pauseFullscreen) return false;
@@ -601,10 +1159,17 @@ bool App::ShouldCheckDesktopCoverage() const {
     if (policy_.manual && (!settings_.releaseOnCover || autoUnloaded_)) return false;
     return true;
 }
+bool App::ShouldCheckOtherAudio() const {
+    if (!settings_.muteOnOtherAudio) return false;
+    const auto& path = PlaybackPath();
+    if (path.empty() || IsImage(path) || !wallpaper_ || autoUnloaded_) return false;
+    if (currentReason_ != PauseReason::None) return false;
+    return settings_.PreferencesFor(path).AudioEnabled();
+}
 bool App::NeedsPolicyTimer() const {
     if (playbackReadyBy_ != 0) return true;
     if (desktopRecovery_ != DesktopRecovery::None && !autoUnloaded_ && !PlaybackPath().empty()) return true;
-    return ShouldCheckDesktopCoverage();
+    return ShouldCheckDesktopCoverage() || ShouldCheckOtherAudio();
 }
 void CALLBACK App::WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW) return;
@@ -664,7 +1229,16 @@ void App::RefreshPolicy() {
         (policy_.fullscreen || policy_.windowCovered) && !path.empty()) {
         if (!autoUnloaded_) {
             const bool restoringAtSignIn = desktopRecovery_ == DesktopRecovery::SignIn;
+            double savedPos = 0.0;
+            if (wallpaper_ && player_ && !player_->IsImage() && player_->IsReady()) {
+                const double currentPos = player_->Time();
+                if (std::isfinite(currentPos) && currentPos > 0.05) savedPos = currentPos;
+            }
             Stop(false);
+            if (savedPos > 0.05) {
+                autoUnloadResumeTime_ = savedPos;
+                autoUnloadResumePath_ = path;
+            }
             if (restoringAtSignIn) desktopRecovery_ = DesktopRecovery::SignIn;
             autoUnloaded_ = true;
             UpdateUi();
@@ -672,13 +1246,29 @@ void App::RefreshPolicy() {
     } else if (autoUnloaded_) {
         if (!policy_.manual && !policy_.locked && !policy_.displayOff && !policy_.suspended) {
             autoUnloaded_ = false;
+            const double resumeAt = !path.empty() && SameVideoPath(path, autoUnloadResumePath_) ? autoUnloadResumeTime_ : 0.0;
+            autoUnloadResumeTime_ = 0.0;
+            autoUnloadResumePath_.clear();
             if (desktopRecovery_ != DesktopRecovery::SignIn) {
-                try { OpenWallpaper(); }
+                try { OpenWallpaper(resumeAt); }
                 catch (const Failure& error) { FailPlayback(error); }
             }
             UpdateUi();
         }
     } else player_->SetPaused(reason != PauseReason::None);
+    const bool checkOtherAudio = ShouldCheckOtherAudio();
+    const bool duckAudio = checkOtherAudio
+        ? (options_.smoke || options_.testSession ? testOtherAudioActive_ : HasOtherActiveAudioSession(GetCurrentProcessId()))
+        : false;
+    if (duckAudio != otherAudioMuted_) {
+        otherAudioMuted_ = duckAudio;
+        if (wallpaper_ && player_ && !player_->IsImage() && player_->HasAudioPipeline()) {
+            const auto prefs = settings_.PreferencesFor(path);
+            const bool mutedWhileLoading = HasRetainedWallpaper() && !pendingVideo_.empty();
+            try { player_->SetMuted(mutedWhileLoading || !prefs.AudioEnabled() || otherAudioMuted_); } catch (...) {}
+        }
+        UpdateUi();
+    }
     if (changed) UpdateUi();
     UpdatePolicyTimer();
 }
@@ -702,6 +1292,26 @@ void App::Command(UINT id) {
     case IdPause:
         if (IsImage(PlaybackPath())) break;
         policy_.manual = !policy_.manual; settings_.manualPaused = policy_.manual; RefreshPolicy(); Save(); UpdateUi(); break;
+    case IdMute: {
+        const auto& current = PlaybackPath();
+        if (current.empty() || IsImage(current)) break;
+        auto prefs = settings_.PreferencesFor(current);
+        if (!prefs.AudioEnabled()) {
+            prefs.mute = false;
+            if (prefs.volume == 0) prefs.volume = 100;
+        } else {
+            prefs.mute = true;
+        }
+        SetWallpaperPreferences(current, prefs);
+        RefreshPolicy();
+        UpdateUi();
+        break;
+    }
+    case IdReveal: {
+        const auto& current = PlaybackPath();
+        if (!current.empty() && IsFile(current)) RevealInExplorerNative(current);
+        break;
+    }
     case IdStop: Stop(); break;
     case IdLibrary: ShowLibrary(); break;
     case IdExit:
@@ -748,8 +1358,16 @@ void App::TrayMenu() {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING, IdLibrary, L"打开 WinWallpaper");
-    if (!IsImage(PlaybackPath()))
+    if (!IsImage(current)) {
         AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdPause, policy_.manual ? L"恢复播放" : L"暂停播放");
+        if (!current.empty()) {
+            const auto prefs = settings_.PreferencesFor(current);
+            const UINT muteFlags = MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED) | (!prefs.AudioEnabled() ? MF_CHECKED : 0);
+            AppendMenuW(menu, muteFlags, IdMute, L"静音播放");
+        }
+    }
+    if (!current.empty())
+        AppendMenuW(menu, MF_STRING | (IsFile(current) ? 0 : MF_GRAYED), IdReveal, L"打开当前壁纸所在位置");
     AppendMenuW(menu, MF_STRING | (wallpaper_ || autoUnloaded_ ? 0 : MF_GRAYED), IdStop, L"取消应用");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); AppendMenuW(menu, MF_STRING, IdExit, L"退出");
     SetMenuDefaultItem(menu, IdLibrary, FALSE);
@@ -887,6 +1505,9 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         }
         return 0;
     }
+    case MsgRescanReady:
+        CompleteAsyncRescan();
+        return 0;
     case WM_SETTINGCHANGE:
         if (!options_.smoke && !options_.testSession) EnableDarkMenus(true);
         return 0;

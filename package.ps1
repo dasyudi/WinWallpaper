@@ -1,5 +1,9 @@
-﻿param([string]$Version = '0.2.0-beta.2', [switch]$SkipBuild)
+﻿param([string]$Version = '', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$uiProject = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ui\Wallpaper.UI.csproj') -Raw -Encoding UTF8
+    $Version = $uiProject.SelectSingleNode('//Version').InnerText.Trim()
+}
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw '版本格式应为 x.y.z 或 x.y.z-prerelease。' }
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release }
 $application = Join-Path $PSScriptRoot 'build\Release\application'

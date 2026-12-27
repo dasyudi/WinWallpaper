@@ -27,7 +27,7 @@ public:
     Player& operator=(const Player&) = delete;
     void ShareGraphicsFrom(const Player& other);
     void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
-        int volume = 100, bool temporarilyMuted = false, double startTime = 0.0);
+        int volume = 100, bool temporarilyMuted = false, double startTime = 0.0, int speed = DefaultPlaybackSpeed);
     void Ready();
     void FinishImageDecode();
     // Returns true once a pending wallpaper is ready to be saved.
@@ -37,7 +37,9 @@ public:
     void SetPaused(bool paused);
     void SetMuted(bool muted);
     void SetVolume(int volume);
+    void SetSpeed(int speed);
     void SetFit(FitMode fit);
+    void UpdateImagePath(const fs::path& path);
     void Close();
     bool IsReady() const { return ready_; }
     bool HasVideoFrame() const { return videoFrameReady_; }
@@ -47,6 +49,7 @@ public:
     bool IsPaused() const { return IsImage() ? paused_ : !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && (muted_ || engine_->GetMuted()); }
     int Volume() const { return volume_; }
+    int Speed() const { return speed_; }
     bool HasAudioPipeline() const { return engine_ && audioPipelineActive_; }
     bool EngineHasAudio() const { return engine_ && engine_->HasAudio(); }
     bool UsesNv12Output() const { return usingNv12_; }
@@ -76,7 +79,7 @@ private:
     HWND window_{};
     bool ready_{}, paused_{}, isImagePath_{};
     bool muted_{true}, audioPipelineActive_{}, usingNv12_{};
-    int volume_{100};
+    int volume_{100}, speed_{DefaultPlaybackSpeed};
     double startTime_{};
     bool videoFrameReady_{}, playbackValidated_{};
     FirstFrame firstFrame_{FirstFrame::Waiting};

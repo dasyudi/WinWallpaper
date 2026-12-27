@@ -6,6 +6,8 @@
 #include "Policy.h"
 #include <shellapi.h>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 namespace qj {
 struct Options {
@@ -49,16 +51,42 @@ private:
         bool available{};
         size_t imageCount{}, videoCount{};
     };
+    struct LibraryScanResult {
+        Settings settings;
+        std::vector<fs::path> resolvedVideos;
+        std::vector<FolderSourceStatus> folderStatuses;
+        std::vector<bool> standaloneAvailable;
+        size_t libraryTruncated{};
+        fs::path pendingVideo;
+        fs::path failedVideo;
+        bool changed{};
+        bool clearFailedError{};
+        uint64_t mutationSeq{};
+    };
+    struct AsyncRescanSlot {
+        std::mutex lock;
+        std::optional<LibraryScanResult> result;
+    };
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
     static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    static void BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& resolved,
+        std::vector<FolderSourceStatus>& statuses, std::vector<bool>& standaloneAvailable, size_t& libraryTruncated);
+    static LibraryScanResult ComputeReconcile(Settings next, fs::path nextPending, fs::path nextFailed);
     LRESULT OnController(HWND, UINT, WPARAM, LPARAM);
     void RegisterClasses();
     void RebuildLibrary();
+    void ApplyReconcileResult(LibraryScanResult&& result, bool persistChanges = true, bool ignoreSaveFailure = false);
+    void ReconcileLibrary(bool persistChanges = true, bool ignoreSaveFailure = false);
+    void StartAsyncRescan();
+    void CompleteAsyncRescan();
     bool InLibrary(const fs::path& path) const;
     void Import(const std::vector<fs::path>& paths);
     void AddFolders(const std::vector<fs::path>& folders);
     void RemoveFolder(const fs::path& folder);
+    void RelocateFolder(const fs::path& oldFolder, const fs::path& newFolder);
+    void RestoreExcluded(const fs::path& path);
+    void RestoreAllExcluded();
     void Command(UINT id);
     bool ReceiveCommand(const std::wstring& text);
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
@@ -84,6 +112,7 @@ private:
     void CommitWallpaper();
     void FailPlayback(const Failure& error);
     bool ShouldCheckDesktopCoverage() const;
+    bool ShouldCheckOtherAudio() const;
     bool NeedsPolicyTimer() const;
     void UpdatePolicyTimer();
     void UpdateWinEventHooks(bool enabled);
@@ -97,6 +126,8 @@ private:
     Settings settings_;
     std::vector<fs::path> resolvedVideos_;
     std::vector<FolderSourceStatus> folderStatuses_;
+    std::vector<bool> standaloneAvailable_;
+    size_t libraryTruncated_{};
     PolicyState policy_;
     PauseReason currentReason_{PauseReason::None};
     std::unique_ptr<Player> player_ = std::make_unique<Player>();
@@ -109,6 +140,12 @@ private:
     NOTIFYICONDATAW tray_{};
     bool stopping_{}, exiting_{}, autoUnloaded_{}, policyTimerActive_{}, winEventHooksActive_{};
     bool audioReloading_{}, statusDirty_{true};
+    bool otherAudioMuted_{}, testOtherAudioActive_{}, asyncRescanRunning_{};
+    double autoUnloadResumeTime_{};
+    fs::path autoUnloadResumePath_;
+    uint64_t libraryMutationSeq_{};
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<AsyncRescanSlot> asyncRescanSlot_ = std::make_shared<AsyncRescanSlot>();
     DesktopRecovery desktopRecovery_{DesktopRecovery::None};
     ULONGLONG recoveryAt_{}, playbackReadyBy_{}, startupCheckedAt_{};
     UINT recoveryAttempts_{};
@@ -116,10 +153,10 @@ private:
     WPARAM snapshotRevision_{};
     fs::path pendingVideo_, failedVideo_;
     bool failedVideoMissing_{};
-    struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}, foldersAdded{}; } importResult_;
+    struct ImportResult { size_t added{}, duplicate{}, unavailable{}, invalid{}, full{}, foldersAdded{}, truncated{}; } importResult_;
     std::wstring lastError_, lastCommandError_;
     std::string lastSnapshotBody_;
     std::unique_ptr<SmokeTest> smoke_;
 };
-inline constexpr UINT IdPause = 102, IdStop = 103, IdLibrary = 109, IdExit = 110;
+inline constexpr UINT IdPause = 102, IdStop = 103, IdMute = 104, IdReveal = 105, IdLibrary = 109, IdExit = 110;
 }

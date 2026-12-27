@@ -123,8 +123,9 @@
                                 TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" ToolTipService.ToolTip="{x:Bind Path}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Content="{x:Bind OpenButtonText}" Tag="{x:Bind Path}" IsEnabled="{x:Bind CanOpen}" Click="OpenSource_Click" />
-                            <Button Content="移除" Tag="{x:Bind}" Click="RemoveSource_Click" />
+                            <Button Content="重新定位…" Tag="{x:Bind Path}" Visibility="{x:Bind RelocateVisibility}" Click="RelocateFolderSource_Click" />
+                            <Button Content="{x:Bind OpenButtonText}" Tag="{x:Bind Path}" IsEnabled="{x:Bind CanOpen}" Visibility="{x:Bind OpenVisibility}" Click="OpenSource_Click" />
+                            <Button Content="{x:Bind ActionButtonText}" Tag="{x:Bind}" Click="SourceAction_Click" />
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -192,7 +193,8 @@
                         </StackPanel>
                         <StackPanel x:Name="LibraryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Button x:Name="ApplySelectedButton" Content="设为壁纸" IsEnabled="False" Click="ApplySelected_Click" />
-                            <Button x:Name="RepairPathsButton" Content="修复路径" IsEnabled="False" Click="RepairPaths_Click" />
+                            <Button x:Name="RepairPathsButton" Content="修复路径" IsEnabled="False" Click="RepairPaths_Click"
+                                ToolTipService.ToolTip="刷新壁纸路径并自动找回改名或移动的壁纸" />
                             <DropDownButton x:Name="ImportButton" Background="{ThemeResource AccentFillColorDefaultBrush}"
                                 Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" AutomationProperties.Name="导入壁纸">
                                 <DropDownButton.Content>
@@ -214,8 +216,8 @@
                             </DropDownButton>
                         </StackPanel>
                     </Grid>
-                    <Grid x:Name="LibraryPage" Grid.Row="2" RowSpacing="16">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid x:Name="LibraryPage" Grid.Row="2" RowSpacing="12">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <Border x:Name="CurrentWallpaperCard" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16"
                             ContextRequested="CurrentWallpaper_ContextRequested">
@@ -264,12 +266,41 @@
                                 </StackPanel>
                             </Grid>
                         </Border>
-                        <Grid x:Name="LibrarySectionsGrid" Grid.Row="1" RowSpacing="12" SizeChanged="LibrarySectionsGrid_SizeChanged">
+                        <Grid x:Name="LibraryToolbar" Grid.Row="1" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="筛选" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                <ComboBox x:Name="FilterSelector" Width="120" SelectedIndex="0" SelectionChanged="FilterSort_SelectionChanged" AutomationProperties.Name="筛选壁纸">
+                                    <ComboBoxItem Content="全部壁纸" />
+                                    <ComboBoxItem Content="仅图片" />
+                                    <ComboBoxItem Content="仅视频" />
+                                    <ComboBoxItem Content="有声视频" />
+                                    <ComboBoxItem Content="缺失文件" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="排序" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                <ComboBox x:Name="SortSelector" Width="128" SelectedIndex="0" SelectionChanged="FilterSort_SelectionChanged" AutomationProperties.Name="排序壁纸">
+                                    <ComboBoxItem Content="导入顺序" />
+                                    <ComboBoxItem Content="按名称" />
+                                    <ComboBoxItem Content="按文件大小" />
+                                    <ComboBoxItem Content="按修改时间" />
+                                </ComboBox>
+                            </StackPanel>
+                            <TextBlock x:Name="LibraryTruncatedBanner" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                        </Grid>
+                        <Grid x:Name="LibrarySectionsGrid" Grid.Row="2" RowSpacing="12" SizeChanged="LibrarySectionsGrid_SizeChanged">
                             <Grid.RowDefinitions>
                                 <RowDefinition x:Name="ImagesRow" Height="Auto" />
                                 <RowDefinition x:Name="VideosRow" Height="*" />
                             </Grid.RowDefinitions>
-                            <Grid RowSpacing="8">
+                            <Grid x:Name="ImagesSection" RowSpacing="8">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                                 <Grid>
                                     <TextBlock Text="图片壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -284,7 +315,7 @@
                                     <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate></GridView.ItemsPanel>
                                 </GridView>
                             </Grid>
-                            <Grid Grid.Row="1" RowSpacing="8">
+                            <Grid x:Name="VideosSection" Grid.Row="1" RowSpacing="8">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                                 <Grid>
                                     <TextBlock Text="视频壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -312,6 +343,13 @@
                                         <ComboBoxItem Content="暂停" />
                                         <ComboBoxItem Content="停止并释放资源" />
                                     </ComboBox>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <Grid Style="{StaticResource SettingsRow}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="其他应用播放音频时自动静音" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                    <ToggleSwitch x:Name="MuteOtherAudioToggle" Grid.Column="1" Style="{StaticResource SettingsToggle}" Toggled="MuteOtherAudio_Toggled" AutomationProperties.Name="其他应用播放音频时自动静音" />
                                 </Grid>
                             </Border>
                             <Border Style="{StaticResource SettingsCard}">
@@ -361,6 +399,21 @@
                                         <TextBlock x:Name="EmptyFolderCount" Text="0 项" HorizontalAlignment="Right" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </Grid>
                                     <ItemsControl x:Name="EmptyFoldersList" ItemTemplate="{StaticResource SourceItemTemplate}" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="ExcludedWallpapersCard" Style="{StaticResource SettingsCard}" Visibility="Collapsed">
+                                <StackPanel>
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="已排除的文件夹壁纸" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ExcludedCount" Grid.Column="1" Text="0 项" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button x:Name="RestoreAllExcludedButton" Grid.Column="2" Content="全部恢复" Click="RestoreAllExcluded_Click" />
+                                    </Grid>
+                                    <ItemsControl x:Name="ExcludedWallpapersList" ItemTemplate="{StaticResource SourceItemTemplate}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>

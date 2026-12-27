@@ -13,6 +13,7 @@ public sealed record ImportReport
     public int Invalid { get; init; }
     public int Full { get; init; }
     public int FoldersAdded { get; init; }
+    public int Truncated { get; init; }
 }
 
 public sealed record FolderSource
@@ -28,6 +29,7 @@ public sealed record WallpaperPreferences
     public bool Muted { get; init; } = true;
     public int Volume { get; init; } = 100;
     public int Fit { get; init; }
+    public int Speed { get; init; } = 100;
 }
 
 public sealed record CoreState
@@ -48,8 +50,12 @@ public sealed record CoreState
     public bool ManualPaused { get; init; }
     public bool Muted { get; init; } = true;
     public int Volume { get; init; } = 100;
+    public int Speed { get; init; } = 100;
     public bool PauseFullscreen { get; init; } = true;
     public bool ReleaseOnCover { get; init; }
+    public bool MuteOnOtherAudio { get; init; } = true;
+    public bool MutedByOtherAudio { get; init; }
+    public int LibraryTruncated { get; init; }
     public bool Startup { get; init; }
     public bool StartupNeedsUpdate { get; init; }
     public int Fit { get; init; }
@@ -57,6 +63,8 @@ public sealed record CoreState
     public WallpaperPreferences[] VideoSettings { get; init; } = [];
     public FolderSource[] Folders { get; init; } = [];
     public string[] StandaloneFiles { get; init; } = [];
+    public bool[] StandaloneFileStates { get; init; } = [];
+    public string[] Excluded { get; init; } = [];
 }
 
 internal sealed class CoreCommandException(CoreState state) : IOException(
@@ -74,9 +82,12 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
-    internal const int ExpectedProtocol = 4;
+    internal const int ExpectedProtocol = 5;
     internal const int MaxVideos = 500;
     internal const int MaxFolders = 50;
+    internal const int MaxExcluded = 2000;
+    internal const int MinSpeed = 50;
+    internal const int MaxSpeed = 200;
     internal static string ExpectedVersion { get; } =
         typeof(CoreClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion.Split('+')[0]
@@ -162,9 +173,27 @@ internal sealed class CoreClient
             (result != 1 && result != 2))
             throw new IOException("无法读取播放器状态，请重新打开 WinWallpaper。");
         if (result == 2 && knownRevision != 0 && cachedState is not null) return cachedState;
-        using var file = new FileStream(Path.Combine(directory, "status.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (file.Length is <= 0 or > MaxSnapshotBytes) throw new IOException("播放器状态文件大小无效。");
-        var state = JsonSerializer.Deserialize<CoreState>(file) ?? throw new IOException("播放器状态不可用。");
+        var statusPath = Path.Combine(directory, "status.json");
+        CoreState? state = null;
+        for (var attempt = 0; attempt < 3; ++attempt)
+        {
+            try
+            {
+                using var file = new FileStream(statusPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (file.Length is <= 0 or > MaxSnapshotBytes) throw new IOException("播放器状态文件大小无效。");
+                state = JsonSerializer.Deserialize<CoreState>(file) ?? throw new IOException("播放器状态不可用。");
+                break;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(30);
+            }
+            catch (JsonException) when (attempt < 2)
+            {
+                Thread.Sleep(30);
+            }
+        }
+        if (state is null) throw new IOException("播放器状态不可用。");
         GetWindowThreadProcessId(window, out var processId);
         var validated = ValidateState(state, processId);
         cachedWindow = window;
@@ -186,14 +215,17 @@ internal sealed class CoreClient
         if (state.Videos is null || state.Videos.Length > MaxVideos || state.Videos.Any(path => !ValidPath(path)) ||
             state.Active is null || state.PendingVideo is null || state.Status is null || state.Error is null ||
             state.ErrorVideo is null || state.ErrorVideoMissing && state.ErrorVideo.Length == 0 ||
-            state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 ||
+            state.Fit is < 0 or > 2 || state.Volume is < 0 or > 100 || state.Speed is < MinSpeed or > MaxSpeed ||
+            state.LibraryTruncated < 0 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,
                 state.Import.Invalid, state.Import.Full }.Any(count => count is < 0 or > MaxVideos) ||
+            state.Import.Truncated < 0 ||
             state.Import.FoldersAdded is < 0 or > MaxFolders)
             throw new IOException("播放器状态包含无效数据。");
         if (state.VideoSettings is null || state.VideoSettings.Length != state.Videos.Length ||
-            state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2 || item.Volume is < 0 or > 100))
+            state.VideoSettings.Any(item => item is null || item.Fit is < 0 or > 2 || item.Volume is < 0 or > 100 ||
+                item.Speed is < MinSpeed or > MaxSpeed))
             throw new IOException("壁纸设置与壁纸库不匹配，请重新打开 WinWallpaper。");
         var paths = new string[state.Videos.Length];
         var pathSet = new HashSet<string>(paths.Length, StringComparer.OrdinalIgnoreCase);
@@ -228,6 +260,29 @@ internal sealed class CoreClient
             standalone[i] = Path.GetFullPath(state.StandaloneFiles[i]);
             if (!standaloneSet.Add(standalone[i])) throw new IOException("单个壁纸来源包含重复路径。");
         }
+        bool[] standaloneStates;
+        if (state.StandaloneFileStates is null || state.StandaloneFileStates.Length == 0)
+        {
+            standaloneStates = Enumerable.Repeat(true, standalone.Length).ToArray();
+        }
+        else if (state.StandaloneFileStates.Length == standalone.Length)
+        {
+            standaloneStates = state.StandaloneFileStates;
+        }
+        else
+        {
+            throw new IOException("单个壁纸来源可用状态与列表不匹配。");
+        }
+        if (state.Excluded is null || state.Excluded.Length > MaxExcluded ||
+            state.Excluded.Any(path => !ValidPath(path)))
+            throw new IOException("已排除壁纸列表包含无效数据。");
+        var excluded = new string[state.Excluded.Length];
+        var excludedSet = new HashSet<string>(excluded.Length, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.Excluded.Length; ++i)
+        {
+            excluded[i] = Path.GetFullPath(state.Excluded[i]);
+            if (!excludedSet.Add(excluded[i])) throw new IOException("已排除壁纸列表包含重复路径。");
+        }
         static string Normalize(string path) => path.Length == 0 ? "" : ValidPath(path) ? Path.GetFullPath(path) :
             throw new IOException("播放器状态包含无效的壁纸路径。");
         var active = Normalize(state.Active);
@@ -237,7 +292,8 @@ internal sealed class CoreClient
         return state with
         {
             Videos = paths, Active = active, PendingVideo = pending, ErrorVideo = Normalize(state.ErrorVideo),
-            Folders = folderPaths, StandaloneFiles = standalone
+            Folders = folderPaths, StandaloneFiles = standalone, StandaloneFileStates = standaloneStates,
+            Excluded = excluded
         };
     }
 

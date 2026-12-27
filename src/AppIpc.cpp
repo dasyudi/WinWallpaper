@@ -56,13 +56,18 @@ void App::PublishStatus() {
     body.append(",\"Invalid\":"); body.append(std::to_string(importResult_.invalid));
     body.append(",\"Full\":"); body.append(std::to_string(importResult_.full));
     body.append(",\"FoldersAdded\":"); body.append(std::to_string(importResult_.foldersAdded));
+    body.append(",\"Truncated\":"); body.append(std::to_string(importResult_.truncated));
     body.append("},\"Running\":"); body.append(wallpaper_ || autoUnloaded_ ? "true" : "false");
     body.append(",\"ResourcesReleased\":"); body.append(autoUnloaded_ ? "true" : "false");
     body.append(",\"ManualPaused\":"); body.append(policy_.manual ? "true" : "false");
     body.append(",\"Muted\":"); body.append(preferences.mute ? "true" : "false");
     body.append(",\"Volume\":"); body.append(std::to_string(std::clamp(preferences.volume, 0, 100)));
+    body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
     body.append(",\"PauseFullscreen\":"); body.append(settings_.pauseFullscreen ? "true" : "false");
     body.append(",\"ReleaseOnCover\":"); body.append(settings_.releaseOnCover ? "true" : "false");
+    body.append(",\"MuteOnOtherAudio\":"); body.append(settings_.muteOnOtherAudio ? "true" : "false");
+    body.append(",\"MutedByOtherAudio\":"); body.append(otherAudioMuted_ ? "true" : "false");
+    body.append(",\"LibraryTruncated\":"); body.append(std::to_string(libraryTruncated_));
     body.append(",\"Startup\":"); body.append(startup != StartupState::Disabled ? "true" : "false");
     body.append(",\"StartupNeedsUpdate\":"); body.append(startup == StartupState::NeedsUpdate ? "true" : "false");
     body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(preferences.fit)));
@@ -78,6 +83,7 @@ void App::PublishStatus() {
         body.append("{\"Muted\":"); body.append(item.mute ? "true" : "false");
         body.append(",\"Volume\":"); body.append(std::to_string(std::clamp(item.volume, 0, 100)));
         body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(item.fit)));
+        body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(item.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
         body.push_back('}');
     }
     body.append("],\"Folders\":[");
@@ -94,6 +100,17 @@ void App::PublishStatus() {
     for (size_t i = 0; i < settings_.videos.size(); ++i) {
         if (i) body.push_back(',');
         AppendJsonString(body, settings_.videos[i].wstring());
+    }
+    body.append("],\"StandaloneFileStates\":[");
+    for (size_t i = 0; i < settings_.videos.size(); ++i) {
+        if (i) body.push_back(',');
+        const bool available = i < standaloneAvailable_.size() ? standaloneAvailable_[i] : IsFile(settings_.videos[i]);
+        body.append(available ? "true" : "false");
+    }
+    body.append("],\"Excluded\":[");
+    for (size_t i = 0; i < settings_.excluded.size(); ++i) {
+        if (i) body.push_back(',');
+        AppendJsonString(body, settings_.excluded[i].wstring());
     }
     body.append("]}");
     const auto statusFile = dataDirectory_ / L"status.json";
@@ -130,12 +147,37 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::RemoveFolder:
         RemoveFolder(argument()); break;
+    case CommandKind::RelocateFolder:
+        RelocateFolder(argument(), command.arguments.at(1)); break;
+    case CommandKind::RestoreExcluded:
+        RestoreExcluded(argument()); break;
+    case CommandKind::RestoreAllExcluded:
+        RestoreAllExcluded(); break;
     case CommandKind::Rescan:
-        RebuildLibrary(); break;
+        ReconcileLibrary(true); break;
+    case CommandKind::RescanAsync:
+        StartAsyncRescan(); break;
     case CommandKind::Apply: {
         const auto path = NormalizeWallpaperPath(argument());
-        const auto found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
-        if (found == resolvedVideos_.end()) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
+        const bool wasInLibrary = InLibrary(path);
+        auto found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, path); });
+        if (found == resolvedVideos_.end() || !IsFile(*found)) {
+            const auto id = settings_.IdentityFor(path, false);
+            ReconcileLibrary(true);
+            fs::path target = path;
+            if (id.valid) {
+                const auto mapped = std::find_if(settings_.fileIds.begin(), settings_.fileIds.end(),
+                    [&](const FileIdentityEntry& entry) { return !entry.directory && entry.identity == id; });
+                if (mapped != settings_.fileIds.end()) target = mapped->path;
+            }
+            found = std::find_if(resolvedVideos_.begin(), resolvedVideos_.end(), [&](const fs::path& entry) { return SameVideoPath(entry, target); });
+            if (found == resolvedVideos_.end()) {
+                if (!wasInLibrary) throw Failure(L"请先导入该壁纸", E_INVALIDARG);
+                ShowFailure(Failure(L"找不到原壁纸文件，已刷新壁纸库。", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)), true);
+                accepted = false;
+                break;
+            }
+        }
         accepted = Apply(*found); break;
     }
     case CommandKind::Remove: {
@@ -151,6 +193,10 @@ bool App::ReceiveCommand(const std::wstring& text) {
         if (underFolder && std::none_of(next.excluded.begin(), next.excluded.end(),
             [&](const fs::path& entry) { return SameVideoPath(entry, path); })) {
             next.excluded.push_back(path);
+            if (const auto id = ReadFileIdentity(path, false); id.valid)
+                next.SetIdentity(path, false, id);
+        } else if (!underFolder) {
+            next.ForgetIdentity(path, false);
         }
         next.ForgetPreferences(path);
         next.Save(dataDirectory_);
@@ -209,7 +255,9 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::VideoMute:
     case CommandKind::VideoVolume:
-    case CommandKind::VideoFit: {
+    case CommandKind::VideoAudio:
+    case CommandKind::VideoFit:
+    case CommandKind::VideoSpeed: {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
@@ -218,6 +266,13 @@ bool App::ReceiveCommand(const std::wstring& text) {
         } else if (command.kind == CommandKind::VideoVolume) {
             if (IsImage(path)) break;
             preferences.volume = std::stoi(command.arguments[1]);
+        } else if (command.kind == CommandKind::VideoAudio) {
+            if (IsImage(path)) break;
+            preferences.mute = command.arguments[1] == L"1";
+            preferences.volume = std::stoi(command.arguments[2]);
+        } else if (command.kind == CommandKind::VideoSpeed) {
+            if (IsImage(path)) break;
+            preferences.speed = std::stoi(command.arguments[1]);
         } else {
             preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         }
@@ -229,6 +284,8 @@ bool App::ReceiveCommand(const std::wstring& text) {
         settings_.pauseFullscreen = argument() != L"0";
         settings_.releaseOnCover = argument() == L"2";
         RefreshPolicy(); Save(); break;
+    case CommandKind::MuteOnOtherAudio:
+        settings_.muteOnOtherAudio = argument() == L"1"; RefreshPolicy(); Save(); break;
     case CommandKind::Startup:
         if (options_.smoke || options_.testSession) throw Failure(L"测试会话不修改系统启动项", E_ACCESSDENIED);
         SetStartupEnabled(argument() == L"1");
@@ -254,9 +311,12 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     auto next = settings_;
     const auto previous = settings_.PreferencesFor(normalized);
     next.SetPreferences(normalized, preferences, false);
+    if (const auto id = ReadFileIdentity(normalized, false); id.valid)
+        next.SetIdentity(normalized, false, id);
     // Persist before mutating the live player so save failures never alter playback state.
     next.Save(dataDirectory_);
     settings_ = std::move(next);
+    ++libraryMutationSeq_;
     statusDirty_ = true;
 
     Player* target = nullptr;
@@ -268,14 +328,19 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     if (preferences.fit != previous.fit) {
         target->SetFit(preferences.fit);
     }
+    if (preferences.speed != previous.speed && !target->IsImage()) {
+        target->SetSpeed(preferences.speed);
+    }
     if (preferences.mute != previous.mute || preferences.volume != previous.volume) {
+        if (!preferences.AudioEnabled() && target == player_.get()) otherAudioMuted_ = false;
         if (target == player_.get() && !target->IsImage() && wallpaper_ &&
             target->HasAudioPipeline() != preferences.AudioEnabled()) {
             ReloadAudioMode();
         } else {
             target->SetVolume(preferences.volume);
-            target->SetMuted(mutedWhileLoading || !preferences.AudioEnabled());
+            target->SetMuted(mutedWhileLoading || !preferences.AudioEnabled() || (target == player_.get() && otherAudioMuted_));
         }
+        if (target == player_.get()) RefreshPolicy();
     }
 }
 bool App::Relocate(const fs::path& oldPath, const fs::path& newPath) {
@@ -285,6 +350,10 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
     auto next = settings_;
     fs::path playbackReplacement, failedReplacement;
     bool replacingActive = false;
+    const auto isUnderAnyFolder = [&](const fs::path& file) {
+        return std::any_of(next.folders.begin(), next.folders.end(),
+            [&](const fs::path& folder) { return IsPathUnderFolder(file, folder); });
+    };
     for (const auto& [oldPath, newPath] : paths) {
         const auto original = NormalizeWallpaperPath(oldPath);
         const auto replacement = NormalizeWallpaperPath(newPath);
@@ -294,7 +363,9 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
             throw Failure(L"批量修复需要与原文件同名。", E_INVALIDARG);
         const auto entry = std::find_if(next.videos.begin(), next.videos.end(),
             [&](const fs::path& video) { return SameVideoPath(video, original); });
-        if (entry == next.videos.end())
+        const bool standalone = entry != next.videos.end();
+        const bool folderOwned = !standalone && !batch && InLibrary(original);
+        if (!standalone && !folderOwned)
             throw Failure(batch ? L"原壁纸已从壁纸库移除，请重新扫描。" : L"原壁纸已从壁纸库移除。", E_INVALIDARG);
         if (IsFile(original))
             throw Failure(batch ? L"原壁纸文件已可用，请重新扫描。" : L"原壁纸文件已可用，请直接应用。", E_INVALIDARG);
@@ -304,13 +375,39 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
             ShowFailure(error, false, original);
             return false;
         }
-        const bool alreadyInLibrary = std::any_of(next.videos.begin(), next.videos.end(),
+        const bool inStandalone = std::any_of(next.videos.begin(), next.videos.end(),
             [&](const fs::path& video) { return SameVideoPath(video, replacement); });
+        const bool underFolder = isUnderAnyFolder(replacement);
+        const bool alreadyInLibrary = inStandalone || (underFolder && InLibrary(replacement));
         if (alreadyInLibrary && batch) throw Failure(L"目标文件已在壁纸库中，请重新扫描。", E_INVALIDARG);
+        const bool hasPreferences = next.HasPreferences(original);
         const auto preferences = next.PreferencesFor(original);
-        if (alreadyInLibrary) next.videos.erase(entry);
-        else { *entry = replacement; next.SetPreferences(replacement, preferences); }
+        if (standalone) {
+            if (alreadyInLibrary) {
+                next.videos.erase(entry);
+            } else if (underFolder) {
+                next.videos.erase(entry);
+                std::erase_if(next.excluded, [&](const fs::path& item) { return SameVideoPath(item, replacement); });
+                if (hasPreferences && !next.HasPreferences(replacement))
+                    next.SetPreferences(replacement, preferences, false);
+            } else {
+                *entry = replacement;
+                next.SetPreferences(replacement, preferences);
+            }
+        } else {
+            if (underFolder) {
+                std::erase_if(next.excluded, [&](const fs::path& item) { return SameVideoPath(item, replacement); });
+                if (hasPreferences && !next.HasPreferences(replacement))
+                    next.SetPreferences(replacement, preferences, false);
+            } else if (!alreadyInLibrary) {
+                next.videos.push_back(replacement);
+                next.SetPreferences(replacement, hasPreferences ? preferences : WallpaperPreferences{}, false);
+            }
+        }
         next.ForgetPreferences(original);
+        next.ForgetIdentity(original, false);
+        if (const auto id = ReadFileIdentity(replacement, false); id.valid)
+            next.SetIdentity(replacement, false, id);
         if (SameVideoPath(PlaybackPath(), original)) playbackReplacement = replacement;
         if (SameVideoPath(failedVideo_, original)) failedReplacement = replacement;
         if (SameVideoPath(next.active, original)) {

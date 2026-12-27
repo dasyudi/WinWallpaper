@@ -35,6 +35,7 @@ public sealed partial class MainWindow
                 Root.RequestedTheme = theme;
                 Navigation.ApplyTemplate();
                 CoverageSelector.ApplyTemplate();
+                MuteOtherAudioToggle.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
@@ -79,7 +80,7 @@ public sealed partial class MainWindow
             Expect(VideoItem.FormatFileSize(512) == "512 B" && VideoItem.FormatFileSize(2048) == "2 KB" &&
                 VideoItem.FormatFileSize(5 * 1024 * 1024) == "5 MB", "file sizes avoid displaying 0 MB for small images");
             var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
-            ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false, Volume = 50 }] });
+            ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false, Volume = 50, Speed = 150 }] });
             var firstMenu = CreateWallpaperMenu(videos[0]);
             var secondMenu = CreateWallpaperMenu(videos[1]);
             var firstModes = ((MenuFlyoutSubItem)firstMenu.Items[2]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
@@ -94,12 +95,20 @@ public sealed partial class MainWindow
                 ((RadioMenuFlyoutItem)firstVolume.Items[0]).IsChecked &&
                 ((RadioMenuFlyoutItem)secondVolume.Items[2]).IsChecked,
                 "each video context menu shows its own volume submenu and preset check");
+            var firstSpeed = (MenuFlyoutSubItem)firstMenu.Items[5];
+            var secondSpeed = (MenuFlyoutSubItem)secondMenu.Items[5];
+            Expect(firstSpeed.Text == "播放倍速（1.0×）" && secondSpeed.Text == "播放倍速（1.5×）" &&
+                ((RadioMenuFlyoutItem)firstSpeed.Items[2]).IsChecked &&
+                ((RadioMenuFlyoutItem)secondSpeed.Items[4]).IsChecked,
+                "each video context menu shows its own playback speed submenu and preset check");
             Expect(videos[1].AudioIndicatorVisibility == Visibility.Visible && videos[1].AudioIndicatorText == "50%" &&
-                videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸"),
-                "cards surface non-default audio and fit states");
+                videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸") &&
+                videos[1].Details.Contains("1.5×"),
+                "cards surface non-default audio, fit and speed states");
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
                 ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate &&
-                secondVolume.Tag as string == alternate,
+                secondVolume.Tag as string == alternate &&
+                secondSpeed.Tag as string == alternate,
                 "editing an inactive wallpaper targets its own path");
             Expect(secondMenu.Items.OfType<MenuFlyoutItem>().Any(menuItem => menuItem.Text == "重新定位…"),
                 "missing wallpapers expose relocate directly in their context menu");
@@ -118,8 +127,9 @@ public sealed partial class MainWindow
             Expect(images.Count == 1 && videos.Count == 1 && images[0].Fit == 1 &&
                 PauseButton.Visibility == Visibility.Collapsed && CurrentVolumePanel.Visibility == Visibility.Collapsed && StopButton.IsEnabled &&
                 CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not ToggleMenuFlyoutItem) &&
-                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not MenuFlyoutSubItem sub || !sub.Text.StartsWith("音量", StringComparison.Ordinal)),
-                "static wallpapers have a separate library and can be unapplied without showing playback or volume controls");
+                CreateWallpaperMenu(images[0]).Items.All(menuItem => menuItem is not MenuFlyoutSubItem sub ||
+                    (!sub.Text.StartsWith("音量", StringComparison.Ordinal) && !sub.Text.StartsWith("播放倍速", StringComparison.Ordinal))),
+                "static wallpapers have a separate library and can be unapplied without showing playback, volume or speed controls");
             var searchVideo = Path.Combine(options.ReportDirectory, "folder-only-token", "WinWallpaper 岩石.mp4");
             var searchState = state with { Videos = [options.Video, png.Path, searchVideo], VideoSettings = [new(), new() { Fit = 1 }, new()] };
             ApplyState(searchState);
@@ -211,22 +221,62 @@ public sealed partial class MainWindow
             ApplyState(new CoreState
             {
                 Version = CoreClient.ExpectedVersion,
+                MuteOnOtherAudio = false,
+                LibraryTruncated = 12,
                 Folders =
                 [
                     new() { Path = @"C:\SharedFolder", Available = true, ImageCount = 2, VideoCount = 3 },
-                    new() { Path = @"C:\EmptyFolder", Available = true, ImageCount = 0, VideoCount = 0 }
+                    new() { Path = @"C:\EmptyFolder", Available = false, ImageCount = 0, VideoCount = 0 }
                 ],
-                StandaloneFiles = [png.Path, options.Video]
+                StandaloneFiles = [png.Path, options.Video],
+                StandaloneFileStates = [true, false],
+                Excluded = [@"C:\SharedFolder\excluded.mp4"]
             });
-            Expect(imageSources.Count == 2 && imageSources[0].IsFolder && imageSources[0].Path == @"C:\SharedFolder" &&
-                !imageSources[1].IsFolder && imageSources[1].Path == png.Path &&
+            var sourceResets = 0;
+            imageSources.CollectionChanged += (_, change) => { if (change.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) ++sourceResets; };
+            ApplyState(state with { ManualPaused = !state.ManualPaused });
+            Expect(sourceResets == 0 && !MuteOtherAudioToggle.IsOn && LibraryTruncatedBanner.Visibility == Visibility.Visible &&
+                imageSources.Count == 2 && imageSources[0].IsFolder && imageSources[0].Path == @"C:\SharedFolder" &&
+                !imageSources[1].IsFolder && imageSources[1].Path == png.Path && imageSources[1].IsAvailable &&
                 videoSources.Count == 2 && videoSources[0].IsFolder && videoSources[0].Path == @"C:\SharedFolder" &&
-                !videoSources[1].IsFolder && videoSources[1].Path == options.Video &&
-                emptyFolderSources.Count == 1 && EmptyFoldersCard.Visibility == Visibility.Visible,
-                "settings sources separate image/video folders, standalone files, and empty folders");
+                !videoSources[1].IsFolder && videoSources[1].Path == options.Video && !videoSources[1].IsAvailable &&
+                emptyFolderSources.Count == 1 && emptyFolderSources[0].RelocateVisibility == Visibility.Visible &&
+                EmptyFoldersCard.Visibility == Visibility.Visible &&
+                excludedSources.Count == 1 && excludedSources[0].IsExcluded && ExcludedWallpapersCard.Visibility == Visibility.Visible &&
+                RepairPathsButton.IsEnabled,
+                "settings sources avoid churn on unrelated state updates and expose folder relocation, excluded restore and truncation notice");
+
+            // Filter and sort controls on library page.
+            ApplyState(new CoreState
+            {
+                Version = CoreClient.ExpectedVersion,
+                Videos = [options.Video, png.Path, searchVideo],
+                VideoSettings = [new() { Muted = false, Volume = 80 }, new(), new() { Muted = true }]
+            });
+            FilterSelector.SelectedIndex = 1;
+            Expect(ImagesSection.Visibility == Visibility.Visible && VideosSection.Visibility == Visibility.Collapsed && images.Count == 1,
+                "images-only filter hides the video section");
+            FilterSelector.SelectedIndex = 3;
+            Expect(ImagesSection.Visibility == Visibility.Collapsed && VideosSection.Visibility == Visibility.Visible &&
+                videos.Count == 1 && videos[0].Path == options.Video,
+                "audio-enabled filter surfaces only unmuted non-zero videos");
+            FilterSelector.SelectedIndex = 0;
+            SortSelector.SelectedIndex = 1;
+            Expect(videos.Count == 2 &&
+                StringComparer.CurrentCultureIgnoreCase.Compare(videos[0].FileName, videos[1].FileName) <= 0,
+                "name sort orders wallpaper cards alphabetically");
+            SortSelector.SelectedIndex = 0;
+
+            ApplyState(new CoreState
+            {
+                Version = CoreClient.ExpectedVersion,
+                Folders = [new() { Path = @"C:\EmptyFolder", Available = false, ImageCount = 0, VideoCount = 0 }]
+            });
+            Expect(RepairPathsButton.IsEnabled, "refresh/repair button stays enabled when folder sources exist");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
             Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed &&
                 StartupUpdatePanel.Visibility == Visibility.Collapsed && EmptyFoldersCard.Visibility == Visibility.Collapsed &&
+                ExcludedWallpapersCard.Visibility == Visibility.Collapsed && LibraryTruncatedBanner.Visibility == Visibility.Collapsed &&
                 NotificationHost.Visibility == Visibility.Collapsed,
                 "empty library, disabled startup, and closed notification host collapse cleanly");
             var duplicateRejected = false;
@@ -269,9 +319,11 @@ public sealed partial class MainWindow
         var submenu = (MenuFlyoutSubItem)menu.Items[2];
         var mute = (ToggleMenuFlyoutItem)menu.Items[3];
         var volume = (MenuFlyoutSubItem)menu.Items[4];
+        var speed = (MenuFlyoutSubItem)menu.Items[5];
         var rows = menu.Items.Where(item => item is not MenuFlyoutSeparator)
             .Concat(submenu.Items)
-            .Concat(volume.Items.Where(item => item is not MenuFlyoutSeparator)).ToArray();
+            .Concat(volume.Items.Where(item => item is not MenuFlyoutSeparator))
+            .Concat(speed.Items.Where(item => item is not MenuFlyoutSeparator)).ToArray();
         foreach (var row in rows)
         {
             row.RequestedTheme = theme;
@@ -293,9 +345,10 @@ public sealed partial class MainWindow
             Part(row, "TextBlock").VerticalAlignment == VerticalAlignment.Center &&
             Layout(row).Padding.Equals(Layout(mute).Padding) && Layout(row).MinHeight == Layout(mute).MinHeight),
             $"{theme} wallpaper menu rows share label alignment, padding and minimum height");
-        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(volume, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
+        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(volume, "SubItemChevron") && IsTrailing(speed, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
             submenu.Items.All(row => IsTrailing(row, "CheckGlyph")) &&
-            volume.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")),
+            volume.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")) &&
+            speed.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")),
             $"{theme} all wallpaper checks share the trailing chevron column");
         var choice = (RadioMenuFlyoutItem)submenu.Items[0];
         var unselected = (RadioMenuFlyoutItem)submenu.Items[1];
