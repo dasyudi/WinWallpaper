@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Wallpaper.UI;
@@ -97,16 +99,56 @@ public sealed class WallpaperRelocationTests
     [TestMethod]
     public void ReparseTagFilterDistinguishesLinksFromCloudFolders()
     {
+        Assert.AreEqual(36, (int)Marshal.OffsetOf<WallpaperRelocation.Win32FindData>(nameof(WallpaperRelocation.Win32FindData.dwReserved0)));
+        Assert.AreEqual(592, Marshal.SizeOf<WallpaperRelocation.Win32FindData>());
         Assert.IsTrue(WallpaperRelocation.IsNameSurrogateReparseTag(0xA0000003u)); // IO_REPARSE_TAG_SYMLINK
         Assert.IsTrue(WallpaperRelocation.IsNameSurrogateReparseTag(0xA000000Cu)); // IO_REPARSE_TAG_MOUNT_POINT
         Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0x9000001Au)); // IO_REPARSE_TAG_CLOUD
         Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0x9000101Au)); // IO_REPARSE_TAG_CLOUD_1
         Assert.IsFalse(WallpaperRelocation.IsNameSurrogateReparseTag(0u));
         var workspace = Directory.CreateTempSubdirectory();
+        string? loopJunction = null;
+        string? outsideJunction = null;
         try
         {
             Assert.IsFalse(WallpaperRelocation.IsLinkReparsePoint(workspace.FullName));
+            if (!OperatingSystem.IsWindows()) return;
+
+            var root = workspace.CreateSubdirectory("scan-root");
+            var realFile = Path.Combine(root.FullName, "real.mp4");
+            File.WriteAllBytes(realFile, []);
+
+            var outside = workspace.CreateSubdirectory("outside");
+            File.WriteAllBytes(Path.Combine(outside.FullName, "linked-only.mp4"), []);
+
+            loopJunction = Path.Combine(root.FullName, "loop-to-root");
+            outsideJunction = Path.Combine(root.FullName, "link-to-outside");
+            static void CreateJunction(string link, string target)
+            {
+                using var process = Process.Start(new ProcessStartInfo("cmd.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    Arguments = $"/c mklink /J \"{link}\" \"{target}\""
+                })!;
+                Assert.IsTrue(process.WaitForExit(5000) && process.ExitCode == 0, $"mklink /J failed for {link}");
+            }
+            CreateJunction(loopJunction, root.FullName);
+            CreateJunction(outsideJunction, outside.FullName);
+
+            Assert.IsTrue(WallpaperRelocation.IsLinkReparsePoint(loopJunction));
+            Assert.IsTrue(WallpaperRelocation.IsLinkReparsePoint(outsideJunction));
+
+            string Old(string name) => Path.Combine(workspace.FullName, "old", name);
+            var plan = WallpaperRelocation.Scan(root.FullName, [Old("real.mp4"), Old("linked-only.mp4")], CancellationToken.None);
+            CollectionAssert.AreEqual(new[] { Old("real.mp4"), realFile }, plan.Arguments);
+            Assert.AreEqual(1, plan.NotFound);
         }
-        finally { workspace.Delete(recursive: true); }
+        finally
+        {
+            if (loopJunction is not null && Directory.Exists(loopJunction)) Directory.Delete(loopJunction);
+            if (outsideJunction is not null && Directory.Exists(outsideJunction)) Directory.Delete(outsideJunction);
+            workspace.Delete(recursive: true);
+        }
     }
 }
