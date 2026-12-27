@@ -1213,6 +1213,36 @@ int RunSettingsTest(const fs::path& directory) {
         app.CommitWallpaper();
         Expect(!app.policy_.manual && !app.settings_.manualPaused,
             "committing a static image clears stale manual pause");
+
+        // Alt+Tab, Task View, Snap Assist, and transient shell overlays must not trigger coverage pause/release.
+        Expect(IsIgnoredCoverageWindow(L"XamlExplorerHostIslandWindow", WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) &&
+            IsIgnoredCoverageWindow(L"XamlExplorerHostIslandWindow", 0) &&
+            IsIgnoredCoverageWindow(L"MultitaskingViewFrame", 0) &&
+            IsIgnoredCoverageWindow(L"TaskSwitcherWnd", 0) &&
+            IsIgnoredCoverageWindow(L"TaskSwitcherOverlayWnd", 0) &&
+            IsIgnoredCoverageWindow(L"ForegroundStaging", 0) &&
+            IsIgnoredCoverageWindow(L"LivePreview", 0) &&
+            IsIgnoredCoverageWindow(L"ApplicationManager_DesktopShellWindow", 0),
+            "Windows Alt+Tab, Task View, and shell switcher overlays are ignored for desktop coverage");
+        Expect(IsIgnoredCoverageWindow(L"FutureShellOverlay", WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP) &&
+            IsIgnoredCoverageWindow(L"Windows.UI.Core.CoreWindow", WS_EX_NOREDIRECTIONBITMAP, L"TextInputHost.exe") &&
+            IsIgnoredCoverageWindow(L"Windows.UI.Core.CoreWindow", WS_EX_NOREDIRECTIONBITMAP, L"startmenuexperiencehost.exe") &&
+            IsIgnoredCoverageWindow(L"Windows.UI.Core.CoreWindow", WS_EX_NOREDIRECTIONBITMAP, L"SearchHost.exe") &&
+            IsIgnoredCoverageWindow(L"Windows.UI.Core.CoreWindow", WS_EX_NOREDIRECTIONBITMAP, L"ShellExperienceHost.exe"),
+            "DirectComposition tool-window and shell CoreWindow overlays are ignored for desktop coverage");
+        Expect(!IsIgnoredCoverageWindow(L"Chrome_WidgetWin_1", WS_EX_NOREDIRECTIONBITMAP | WS_EX_WINDOWEDGE) &&
+            !IsIgnoredCoverageWindow(L"CabinetWClass", WS_EX_WINDOWEDGE, L"explorer.exe") &&
+            !IsIgnoredCoverageWindow(L"ApplicationFrameWindow", WS_EX_NOREDIRECTIONBITMAP | WS_EX_WINDOWEDGE) &&
+            !IsIgnoredCoverageWindow(L"Windows.UI.Core.CoreWindow", WS_EX_NOREDIRECTIONBITMAP, L"GameApp.exe") &&
+            !IsIgnoredCoverageWindow(L"Wallpaper.Test.Maximized", 0),
+            "genuine application and game windows remain coverage candidates");
+        if (HWND progman = FindWindowW(L"Progman", nullptr))
+            Expect(GetWindowCoverage(progman, GetCurrentProcessId()) == DesktopCoverage::None,
+                "live Progman desktop window never reports coverage");
+        if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr))
+            Expect(GetWindowCoverage(tray, GetCurrentProcessId()) == DesktopCoverage::None,
+                "live taskbar window never reports coverage");
+
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;

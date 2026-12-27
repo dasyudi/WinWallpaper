@@ -15,11 +15,11 @@ BEGIN
   BLOCK "080404b0"
   BEGIN
    VALUE "FileDescription", "WinWallpaper"
-   VALUE "FileVersion", "0.3.0-beta.2"
+   VALUE "FileVersion", "0.3.0-beta.3"
    VALUE "InternalName", "WinWallpaper.Core"
    VALUE "OriginalFilename", "WinWallpaper.Core.exe"
    VALUE "ProductName", "WinWallpaper"
-   VALUE "ProductVersion", "0.3.0-beta.2"
+   VALUE "ProductVersion", "0.3.0-beta.3"
   END
  END
  BLOCK "VarFileInfo"

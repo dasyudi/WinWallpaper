@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.3.0-beta.3
+
+- 修复按下 `Alt+Tab` 切换窗口时触发桌面覆盖检测、导致视频壁纸被误暂停或停止并释放资源的问题：
+  - 将 Windows 11/10 任务切换与系统浮层宿主窗口（`XamlExplorerHostIslandWindow`、`MultitaskingViewFrame`、`TaskSwitcherWnd`、`TaskSwitcherOverlayWnd`、`ForegroundStaging`、`LivePreview`、`ApplicationManager_DesktopShellWindow`）排除在桌面覆盖候选窗口之外；
+  - 排除 DirectComposition / XAML Island 非不透明工具浮层（`WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP`）以及 `TextInputHost.exe`、`StartMenuExperienceHost.exe`、`SearchHost.exe`、`ShellExperienceHost.exe` 等系统壳层 `Windows.UI.Core.CoreWindow` 浮层，避免 `Alt+Tab`、`Win+Tab`、表情/剪贴板浮层误判覆盖，同时保持浏览器、资源管理器、UWP 应用与全屏游戏的正常覆盖检测。
+- 替换应用图标（可执行文件、任务栏、系统托盘与标题栏统一更新为透明背景的多分辨率图标，含 16–256px ICO 图层与 512×512 PNG）。
+
 ## 0.3.0-beta.2
 
 - 视觉对齐与 UI 布局修复：
