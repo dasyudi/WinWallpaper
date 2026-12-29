@@ -40,14 +40,14 @@ public sealed partial class MainWindow
         var muted = new ToggleMenuFlyoutItem
         {
             Text = "静音播放", IsChecked = video.Muted, Tag = video.Path,
-            Icon = MenuIcon("\uE767"), Template = itemTemplate
+            Icon = MenuIcon(video.Muted ? "\uE74F" : "\uE767"), Template = itemTemplate
         };
         muted.Click += async (_, _) => await SendAsync("video-mute", video.Path, muted.IsChecked ? "1" : "0");
         menu.Items.Add(muted);
         var volume = new MenuFlyoutSubItem
         {
             Text = $"音量（{video.Volume}%）",
-            Icon = MenuIcon(video.Muted || video.Volume == 0 ? "\uE74F" : "\uE995"),
+            Icon = MenuIcon(video.Muted || video.Volume == 0 ? "\uE74F" : "\uE767"),
             Tag = video.Path,
             Template = subItemTemplate
         };
@@ -187,6 +187,7 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
             Title = $"音量 · {video.Name}",
             Content = panel,
             PrimaryButtonText = "确定",

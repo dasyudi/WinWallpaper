@@ -46,6 +46,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"mute-other-audio", CommandKind::MuteOnOtherAudio, 1, 1, 0, 1},
         {L"slideshow", CommandKind::Slideshow, 2, 2, 0, 1440, 0, 0, 1, 1},
         {L"next-wallpaper", CommandKind::NextWallpaper, 0, 0},
+        {L"theme", CommandKind::Theme, 1, 1, 0, 2},
         {L"startup", CommandKind::Startup, 1, 1, 0, 1}, {L"fit", CommandKind::Fit, 1, 1, 0, 2},
         {L"video-mute", CommandKind::VideoMute, 2, 2, 0, 1, 1},
         {L"video-volume", CommandKind::VideoVolume, 2, 2, 0, 100, 1},

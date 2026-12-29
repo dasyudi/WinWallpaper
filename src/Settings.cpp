@@ -413,6 +413,9 @@ Settings Settings::Load(const fs::path& directory) {
     if (ParseIniBoundedInt(ReadIni(entries, L"general", L"slideshowinterval"), 0, MaxSlideshowInterval, slideshowInterval))
         value.slideshowInterval = slideshowInterval;
     if (ReadIni(entries, L"general", L"slideshowmode") == L"1") value.slideshowMode = SlideshowMode::Random;
+    const auto theme = ReadIni(entries, L"general", L"theme");
+    if (theme == L"1") value.theme = AppTheme::Light;
+    else if (theme == L"2") value.theme = AppTheme::Dark;
     value.manualPaused = ReadIni(entries, L"general", L"manualpaused") == L"1";
     const auto fit = ReadIni(entries, L"general", L"fit");
     if (fit == L"1") value.fit = FitMode::Fit;
@@ -530,6 +533,7 @@ void Settings::Save(const fs::path& directory) const {
         << L"\r\nMuteOnOtherAudio=" << (muteOnOtherAudio ? 1 : 0)
         << L"\r\nSlideshowInterval=" << std::clamp(slideshowInterval, 0, MaxSlideshowInterval)
         << L"\r\nSlideshowMode=" << static_cast<int>(slideshowMode)
+        << L"\r\nTheme=" << static_cast<int>(theme)
         << L"\r\nManualPaused=" << (manualPaused ? 1 : 0)
         << L"\r\nFit=" << static_cast<int>(fit) << L"\r\nActive=" << quotePath(active)
         << L"\r\n[Library]\r\nCount=" << videos.size() << L"\r\n";

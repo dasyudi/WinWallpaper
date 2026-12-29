@@ -102,7 +102,7 @@ public sealed partial class MainWindow
         finally
         {
             repairingPaths = false;
-            if (!closing) RepairPathsButton.IsEnabled = state.StandaloneFiles.Length > 0 || state.Videos.Length > 0 || state.Folders.Length > 0;
+            if (!closing) UpdateRepairPathsButton();
         }
     }
 }

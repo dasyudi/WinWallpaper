@@ -97,6 +97,7 @@ private:
     void SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences);
     void ReloadAudioMode();
     void AddTray();
+    void ApplyMenuTheme(bool flushOnly = false) const;
     void UpdateTray();
     void TrayMenu();
     void Balloon(const std::wstring& message, bool error = false);

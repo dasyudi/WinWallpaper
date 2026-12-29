@@ -146,11 +146,17 @@ public sealed partial class MainWindow
             await SendAsync("apply", autoRenamed);
             ApplyState(await core.ReadAsync());
             Expect(state.Active == options.Video && state.ErrorVideoMissing && state.ErrorVideo == autoRenamed && ErrorBar.IsOpen &&
-                ErrorActionButton.Content as string == "重新定位", "a missing file shows relocation without disturbing playback");
+                ErrorActionButton.Content as string == "重新定位" && IsRepairPathsHighlighted,
+                "a missing file highlights repair paths and shows relocation without disturbing playback");
+            Root.RequestedTheme = ElementTheme.Dark;
+            await Capture("library-missing-highlight-dark.png");
+            Root.RequestedTheme = ElementTheme.Light;
+            await Capture("library-missing-highlight-light.png");
+            Root.RequestedTheme = ElementTheme.Dark;
             await SendAsync("relocate", autoRenamed, relocated);
             await AwaitState(value => value.Active == relocated && value.PendingVideo.Length == 0);
-            Expect(!state.Videos.Contains(autoRenamed) && state.Videos.Contains(relocated) && !ErrorBar.IsOpen,
-                "relocation replaces the old library path and retries the requested video");
+            Expect(!state.Videos.Contains(autoRenamed) && state.Videos.Contains(relocated) && !ErrorBar.IsOpen && !IsRepairPathsHighlighted,
+                "relocation replaces the old library path, clears repair highlight, and retries the requested video");
             await SendAsync("apply", options.Video);
             await AwaitState(value => value.Active == options.Video && value.PendingVideo.Length == 0);
             await SendAsync("remove", broken);
@@ -241,15 +247,23 @@ public sealed partial class MainWindow
             Expect(((RadioMenuFlyoutItem)((MenuFlyoutSubItem)CreateWallpaperMenu(videos[0]).Items[2]).Items[1]).IsChecked, "wallpaper context menu reflects its persisted fit mode");
             CoverageSelector.SelectedIndex = 2;
             await AwaitState(value => value.PauseFullscreen && value.ReleaseOnCover);
-            Root.RequestedTheme = ElementTheme.Light;
+            ThemeSelector.SelectedIndex = 1;
+            await AwaitState(value => value.Theme == 1);
+            Expect(Root.RequestedTheme == ElementTheme.Light, "ThemeSelector persists and applies Light theme");
             CoverageSelector.IsDropDownOpen = true;
             await Capture("settings-coverage-options.png");
             CoverageSelector.IsDropDownOpen = false;
             await Capture("settings-light.png");
             ApplyState(state with { Startup = true, StartupNeedsUpdate = true });
             await Capture("settings-startup-update-light.png");
-            Root.RequestedTheme = ElementTheme.Dark;
+            ThemeSelector.SelectedIndex = 2;
+            await AwaitState(value => value.Theme == 2);
+            Expect(Root.RequestedTheme == ElementTheme.Dark, "ThemeSelector persists and applies Dark theme");
+            ApplyState(state with { Startup = true, StartupNeedsUpdate = true });
             await Capture("settings-startup-update-dark.png");
+            ThemeSelector.SelectedIndex = 0;
+            await AwaitState(value => value.Theme == 0);
+            Expect(Root.RequestedTheme == ElementTheme.Default, "ThemeSelector restores System default theme");
             ApplyState(await core.ReadAsync());
             Root.RequestedTheme = ElementTheme.Light;
             AppWindow.Resize(new Windows.Graphics.SizeInt32(860, 680));
