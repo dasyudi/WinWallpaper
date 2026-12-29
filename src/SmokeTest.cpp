@@ -1319,6 +1319,61 @@ int RunSettingsTest(const fs::path& directory) {
             hookApp.winEventHooksActive_ = false;
         }
 
+        // MP4 keyframe index lookup (stts + stss) for fast cover-release recovery without mid-GOP burst decode.
+        {
+            auto appendBE32 = [](std::vector<unsigned char>& out, uint32_t v) {
+                out.push_back(static_cast<unsigned char>((v >> 24) & 0xFF));
+                out.push_back(static_cast<unsigned char>((v >> 16) & 0xFF));
+                out.push_back(static_cast<unsigned char>((v >> 8) & 0xFF));
+                out.push_back(static_cast<unsigned char>(v & 0xFF));
+            };
+            auto makeBox = [&](const char type[4], const std::vector<unsigned char>& payload) {
+                std::vector<unsigned char> box;
+                appendBE32(box, static_cast<uint32_t>(8 + payload.size()));
+                box.insert(box.end(), type, type + 4);
+                box.insert(box.end(), payload.begin(), payload.end());
+                return box;
+            };
+            std::vector<unsigned char> mdhdPayload(24, 0);
+            mdhdPayload[12] = 0; mdhdPayload[13] = 0; mdhdPayload[14] = 0xEA; mdhdPayload[15] = 0x60; // timescale = 60000
+            std::vector<unsigned char> hdlrPayload(16, 0);
+            hdlrPayload[8] = 'v'; hdlrPayload[9] = 'i'; hdlrPayload[10] = 'd'; hdlrPayload[11] = 'e';
+            std::vector<unsigned char> sttsPayload(4, 0);
+            appendBE32(sttsPayload, 1); appendBE32(sttsPayload, 2000); appendBE32(sttsPayload, 1000); // 60 fps, 33.33s
+            std::vector<unsigned char> stssPayload(4, 0);
+            appendBE32(stssPayload, 4);
+            appendBE32(stssPayload, 1); appendBE32(stssPayload, 251); appendBE32(stssPayload, 501); appendBE32(stssPayload, 751);
+            std::vector<unsigned char> stblContent;
+            for (const auto& b : {makeBox("stts", sttsPayload), makeBox("stss", stssPayload)})
+                stblContent.insert(stblContent.end(), b.begin(), b.end());
+            auto minf = makeBox("minf", makeBox("stbl", stblContent));
+            std::vector<unsigned char> mdiaContent;
+            for (const auto& b : {makeBox("mdhd", mdhdPayload), makeBox("hdlr", hdlrPayload), minf})
+                mdiaContent.insert(mdiaContent.end(), b.begin(), b.end());
+            auto moov = makeBox("moov", makeBox("trak", makeBox("mdia", mdiaContent)));
+            auto ftyp = makeBox("ftyp", {'i', 's', 'o', 'm', 0, 0, 0, 0});
+            const auto synthMp4 = data / L"keyframe-index-test.mp4";
+            {
+                std::ofstream out(synthMp4, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(ftyp.data()), static_cast<std::streamsize>(ftyp.size()));
+                out.write(reinterpret_cast<const char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
+            }
+            const auto kf0 = FindNearestMp4Keyframe(synthMp4, 0.5, 33.33);
+            const auto kf1 = FindNearestMp4Keyframe(synthMp4, 4.0, 33.33);
+            const auto kf2 = FindNearestMp4Keyframe(synthMp4, 10.0, 33.33);
+            const auto kf3 = FindNearestMp4Keyframe(synthMp4, 12.4, 33.33);
+            Expect(kf0 && std::abs(*kf0 - 0.0) < 0.001 &&
+                kf1 && std::abs(*kf1 - (250.0 / 60.0)) < 0.001 &&
+                kf2 && std::abs(*kf2 - (500.0 / 60.0)) < 0.001 &&
+                kf3 && std::abs(*kf3 - (750.0 / 60.0)) < 0.001,
+                "MP4 keyframe lookup snaps mid-GOP timestamps to the nearest sync sample");
+            const auto badMp4 = data / L"corrupt.mp4";
+            { std::ofstream out(badMp4, std::ios::binary | std::ios::trunc); out << "not-an-mp4"; }
+            Expect(!FindNearestMp4Keyframe(badMp4, 5.0, 30.0).has_value() &&
+                !FindNearestMp4Keyframe(data / L"other.mkv", 5.0, 30.0).has_value(),
+                "MP4 keyframe lookup safely falls back on non-MP4 or malformed files");
+        }
+
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;
@@ -1523,6 +1578,11 @@ int RunAudioTest(const fs::path& video, const fs::path& directory) {
         Expect(pump([&] { return app.player_->IsReady() && app.player_->HasSurfacePresented() &&
             app.player_->Time() >= savedPos - 0.25; }, 8000),
             "reopening with a saved resume timestamp seeks near the prior playback position and presents the decoded surface");
+        app.Stop(false);
+        app.OpenWallpaperOn(desktop, savedPos, true);
+        Expect(pump([&] { return app.player_->IsReady() && app.player_->HasSurfacePresented() &&
+            app.player_->Time() > 0.05; }, 8000),
+            "reopening with keyframe-snapped resume opens cleanly and presents the decoded surface");
 
         // 5. Runtime volume 25 -> 0 => shuts down audio pipeline and drops active WASAPI streams to 0.
         app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n0");

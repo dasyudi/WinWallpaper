@@ -983,16 +983,16 @@ bool App::ApplyWallpaper(const fs::path& path, const DesktopTarget* target) {
     UpdateUi();
     return true;
 }
-void App::OpenWallpaper(double startTime) {
+void App::OpenWallpaper(double startTime, bool snapToKeyframe) {
     if (!PlaybackPath().empty() && !IsFile(PlaybackPath())) {
         ReconcileLibrary(true, true);
         if (PlaybackPath().empty()) return;
     }
     const auto& path = PlaybackPath();
     if (!IsFile(path)) throw Failure(L"找不到原壁纸文件，请重新定位。", MissingWallpaper);
-    OpenWallpaperOn(FindDesktop(), startTime);
+    OpenWallpaperOn(FindDesktop(), startTime, snapToKeyframe);
 }
-void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
+void App::OpenWallpaperOn(const DesktopTarget& target, double startTime, bool snapToKeyframe) {
     const auto& path = PlaybackPath();
     constexpr DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
     wallpaper_ = CreateWindowExW(style,
@@ -1013,7 +1013,7 @@ void App::OpenWallpaperOn(const DesktopTarget& target, double startTime) {
         }
         const bool tempMute = (HasRetainedWallpaper() && preferences.AudioEnabled()) || otherAudioMuted_;
         player_->Open(wallpaper_, controller_, generation_, path, wantMute, preferences.fit,
-            preferences.volume, tempMute, startTime, preferences.speed);
+            preferences.volume, tempMute, startTime, preferences.speed, snapToKeyframe);
         player_->SetPaused(currentReason_ != PauseReason::None);
         if (!pendingVideo_.empty() || audioReloading_)
             playbackReadyBy_ = GetTickCount64() + PlaybackLoadTimeout;
@@ -1449,7 +1449,7 @@ void App::RefreshPolicy(bool checkAudioNow) {
             autoUnloadResumeTime_ = 0.0;
             autoUnloadResumePath_.clear();
             if (desktopRecovery_ != DesktopRecovery::SignIn) {
-                try { OpenWallpaper(resumeAt); }
+                try { OpenWallpaper(resumeAt, true); }
                 catch (const Failure& error) { FailPlayback(error); }
             }
             UpdateUi();

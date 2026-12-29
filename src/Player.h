@@ -7,10 +7,12 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dcomp.h>
+#include <optional>
 
 namespace qj {
 void EnsureMediaFoundation();
 void ShutdownMediaFoundation();
+std::optional<double> FindNearestMp4Keyframe(const fs::path& path, double targetSeconds, double duration);
 class MediaNotify;
 class Player {
 public:
@@ -24,7 +26,8 @@ public:
     Player& operator=(const Player&) = delete;
     void ShareGraphicsFrom(const Player& other);
     void Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
-        int volume = 100, bool temporarilyMuted = false, double startTime = 0.0, int speed = DefaultPlaybackSpeed);
+        int volume = 100, bool temporarilyMuted = false, double startTime = 0.0, int speed = DefaultPlaybackSpeed,
+        bool snapToKeyframe = false);
     void Ready();
     // Returns true once a pending wallpaper is ready to be saved.
     bool HandlePlaybackEvent(DWORD event);
@@ -64,6 +67,8 @@ private:
     bool muted_{true}, audioPipelineActive_{}, usingNv12_{}, speedApplied_{};
     int volume_{100}, speed_{DefaultPlaybackSpeed};
     double startTime_{};
+    bool snapToKeyframe_{};
+    fs::path sourcePath_;
     bool videoFrameReady_{}, playbackValidated_{}, surfacePresented_{}, seekingOnOpen_{};
     FirstFrame firstFrame_{FirstFrame::Waiting};
     DWORD width_{}, height_{};

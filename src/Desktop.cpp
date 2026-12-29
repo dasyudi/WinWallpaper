@@ -136,7 +136,7 @@ void AttachToDesktop(HWND window, const DesktopTarget& target, HWND behind) {
     CheckWin(SetWindowPos(window, above, bounds.left, bounds.top,
         bounds.right - bounds.left, bounds.bottom - bounds.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED), L"调整壁纸位置失败");
-    RedrawWindow(target.icons, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    RedrawWindow(target.icons, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 bool IsIgnoredCoverageWindow(std::wstring_view className, LONG_PTR extendedStyle, std::wstring_view processFileName) {
     if (extendedStyle & WS_EX_TRANSPARENT) return true;

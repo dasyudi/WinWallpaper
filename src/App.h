@@ -105,8 +105,8 @@ private:
     void RecoverDesktop();
     void HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error);
     bool ApplyWallpaper(const fs::path& path, const DesktopTarget* target);
-    void OpenWallpaper(double startTime = 0.0);
-    void OpenWallpaperOn(const DesktopTarget& target, double startTime = 0.0);
+    void OpenWallpaper(double startTime = 0.0, bool snapToKeyframe = false);
+    void OpenWallpaperOn(const DesktopTarget& target, double startTime = 0.0, bool snapToKeyframe = false);
     void RetainCurrentWallpaper();
     void CloseLoadedWallpaper();
     void DiscardRetainedWallpaper();
