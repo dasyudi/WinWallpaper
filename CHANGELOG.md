@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.0.1
+
+- 优化取消窗口覆盖后的壁纸恢复响应、加载速度与画面呈现：
+  - 为当前命中的覆盖窗口按需注册定向 `SetWinEventHook`（`EVENT_OBJECT_DESTROY`、`EVENT_OBJECT_HIDE`、`EVENT_OBJECT_LOCATIONCHANGE` 及 `EVENT_OBJECT_CLOAKED`），并在资源自动释放时保留已追踪的覆盖窗口句柄，使关闭最大化/全屏软件、隐藏窗口、点击还原按钮、切虚拟桌面或直接拖拽标题栏缩小最大化窗口时立即触发恢复，不再等待 1 秒定时轮询；窗口不再覆盖后自动卸载定向钩子，零额外空闲/拖拽开销。
+  - 恢复播放进度时改用 `IMFMediaEngineEx::SetCurrentTimeEx(..., MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)`，并在「停止并释放资源」恢复 MP4/MOV/M4V 壁纸时自动读取 `stts`/`stss` 索引对齐到最近关键帧，消除高分高帧率长 GOP 视频（如 4K60）恢复时近 1 秒的跨 GOP 突发解码延迟与卡顿；同时移除嵌入桌面时 `RedrawWindow` 的同步 `RDW_UPDATENOW` 阻塞。
+  - 将 DirectComposition 视觉表面绑定与首次提交（`SetContent` / `Commit`）延后至首帧解码（及恢复进度时的 `SEEKED`）就绪后再上屏，避免恢复或加载视频瞬间提交空白黑底交换链引发的闪烁。
+
 ## 1.0.0
 
 WinWallpaper 首个正式版（基于 `0.4.0-beta.1` 转正），聚焦 Windows 11 本地视频动态壁纸：

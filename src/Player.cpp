@@ -5,6 +5,7 @@
 #include <shlwapi.h>
 #include <mferror.h>
 #include <cmath>
+#include <cstdint>
 #include <new>
 
 namespace qj {
@@ -369,7 +370,188 @@ private:
 
     std::atomic<ULONG> references_{1};
 };
+
+constexpr uint32_t Mp4FourCC(char a, char b, char c, char d) {
+    return (static_cast<uint32_t>(static_cast<unsigned char>(a)) << 24) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(b)) << 16) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(c)) << 8) |
+        static_cast<uint32_t>(static_cast<unsigned char>(d));
+}
+uint32_t ReadBE32(const unsigned char* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+        (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+uint64_t ReadBE64(const unsigned char* p) {
+    return (static_cast<uint64_t>(ReadBE32(p)) << 32) | ReadBE32(p + 4);
+}
+struct Mp4FileReader {
+    HANDLE handle{INVALID_HANDLE_VALUE};
+    uint64_t size{};
+    ~Mp4FileReader() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    bool Open(const fs::path& path) {
+        handle = CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER li{};
+        if (!GetFileSizeEx(handle, &li) || li.QuadPart <= 0) return false;
+        size = static_cast<uint64_t>(li.QuadPart);
+        return true;
+    }
+    bool ReadAt(uint64_t offset, void* dst, uint32_t bytes) const {
+        if (offset > size || bytes > size - offset) return false;
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(offset);
+        if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return false;
+        DWORD read{};
+        return ReadFile(handle, dst, bytes, &read, nullptr) && read == bytes;
+    }
+    bool ReadBoxHeader(uint64_t offset, uint64_t limit, uint32_t& type, uint64_t& payloadOffset, uint64_t& boxEnd) const {
+        if (offset + 8 > limit) return false;
+        unsigned char header[16]{};
+        if (!ReadAt(offset, header, 8)) return false;
+        uint64_t boxSize = ReadBE32(header);
+        type = ReadBE32(header + 4);
+        uint64_t headerSize = 8;
+        if (boxSize == 1) {
+            if (offset + 16 > limit || !ReadAt(offset + 8, header + 8, 8)) return false;
+            boxSize = ReadBE64(header + 8);
+            headerSize = 16;
+        } else if (boxSize == 0) {
+            boxSize = limit - offset;
+        }
+        if (boxSize < headerSize || boxSize > limit - offset) return false;
+        payloadOffset = offset + headerSize;
+        boxEnd = offset + boxSize;
+        return true;
+    }
+};
+struct Mp4TrackTiming {
+    static constexpr uint32_t MaxTableEntries = 262144;
+    bool isVideo{};
+    uint32_t timescale{};
+    bool hasStss{};
+    std::vector<std::pair<uint32_t, uint32_t>> stts;
+    std::vector<uint32_t> stss;
+    bool ParseContainer(const Mp4FileReader& file, uint64_t start, uint64_t end, int depth = 0) {
+        if (depth > 8) return true;
+        uint64_t pos = start;
+        while (pos + 8 <= end) {
+            uint32_t type{};
+            uint64_t payload{}, boxEnd{};
+            if (!file.ReadBoxHeader(pos, end, type, payload, boxEnd)) return false;
+            const uint64_t payloadSize = boxEnd - payload;
+            if (type == Mp4FourCC('m', 'd', 'i', 'a') || type == Mp4FourCC('m', 'i', 'n', 'f') ||
+                type == Mp4FourCC('s', 't', 'b', 'l')) {
+                ParseContainer(file, payload, boxEnd, depth + 1);
+            } else if (type == Mp4FourCC('h', 'd', 'l', 'r') && payloadSize >= 12) {
+                unsigned char buf[12]{};
+                if (file.ReadAt(payload, buf, 12) && ReadBE32(buf + 8) == Mp4FourCC('v', 'i', 'd', 'e'))
+                    isVideo = true;
+            } else if (type == Mp4FourCC('m', 'd', 'h', 'd') && payloadSize >= 16) {
+                unsigned char buf[28]{};
+                const uint32_t toRead = static_cast<uint32_t>(std::min<uint64_t>(payloadSize, sizeof(buf)));
+                if (file.ReadAt(payload, buf, toRead)) {
+                    if (buf[0] == 0 && toRead >= 16) timescale = ReadBE32(buf + 12);
+                    else if (buf[0] == 1 && toRead >= 24) timescale = ReadBE32(buf + 20);
+                }
+            } else if (type == Mp4FourCC('s', 't', 't', 's') && payloadSize >= 8) {
+                unsigned char hdr[8]{};
+                if (file.ReadAt(payload, hdr, 8)) {
+                    const uint32_t count = ReadBE32(hdr + 4);
+                    if (count <= MaxTableEntries && 8ULL + static_cast<uint64_t>(count) * 8ULL <= payloadSize) {
+                        std::vector<unsigned char> raw(static_cast<size_t>(count) * 8);
+                        if (count == 0 || file.ReadAt(payload + 8, raw.data(), static_cast<uint32_t>(raw.size()))) {
+                            stts.clear();
+                            stts.reserve(count);
+                            for (uint32_t i = 0; i < count; ++i)
+                                stts.emplace_back(ReadBE32(raw.data() + i * 8), ReadBE32(raw.data() + i * 8 + 4));
+                        }
+                    }
+                }
+            } else if (type == Mp4FourCC('s', 't', 's', 's') && payloadSize >= 8) {
+                hasStss = true;
+                unsigned char hdr[8]{};
+                if (file.ReadAt(payload, hdr, 8)) {
+                    const uint32_t count = ReadBE32(hdr + 4);
+                    if (count <= MaxTableEntries && 8ULL + static_cast<uint64_t>(count) * 4ULL <= payloadSize) {
+                        std::vector<unsigned char> raw(static_cast<size_t>(count) * 4);
+                        if (count == 0 || file.ReadAt(payload + 8, raw.data(), static_cast<uint32_t>(raw.size()))) {
+                            stss.clear();
+                            stss.reserve(count);
+                            for (uint32_t i = 0; i < count; ++i)
+                                stss.push_back(ReadBE32(raw.data() + i * 4));
+                        }
+                    }
+                }
+            }
+            pos = boxEnd;
+        }
+        return true;
+    }
+};
 } // namespace
+
+std::optional<double> FindNearestMp4Keyframe(const fs::path& path, double targetSeconds, double duration) {
+    if (path.empty() || !std::isfinite(targetSeconds) || targetSeconds <= 0.0 ||
+        !std::isfinite(duration) || duration <= 0.2)
+        return std::nullopt;
+    const auto ext = FileExtension(path);
+    if (ext != L".mp4" && ext != L".m4v" && ext != L".mov") return std::nullopt;
+    Mp4FileReader file;
+    if (!file.Open(path)) return std::nullopt;
+    uint64_t pos = 0, moovStart = 0, moovEnd = 0;
+    while (pos + 8 <= file.size) {
+        uint32_t type{};
+        uint64_t payload{}, boxEnd{};
+        if (!file.ReadBoxHeader(pos, file.size, type, payload, boxEnd)) return std::nullopt;
+        if (type == Mp4FourCC('m', 'o', 'o', 'v')) { moovStart = payload; moovEnd = boxEnd; break; }
+        pos = boxEnd;
+    }
+    if (!moovEnd) return std::nullopt;
+    pos = moovStart;
+    while (pos + 8 <= moovEnd) {
+        uint32_t type{};
+        uint64_t payload{}, boxEnd{};
+        if (!file.ReadBoxHeader(pos, moovEnd, type, payload, boxEnd)) return std::nullopt;
+        if (type == Mp4FourCC('t', 'r', 'a', 'k')) {
+            Mp4TrackTiming track;
+            track.ParseContainer(file, payload, boxEnd);
+            if (track.isVideo && track.timescale > 0 && !track.stts.empty()) {
+                const double upperBound = std::max(0.0, duration - 0.15);
+                if (!track.hasStss) return std::clamp(targetSeconds, 0.0, upperBound);
+                if (track.stss.empty()) return 0.0;
+                std::sort(track.stss.begin(), track.stss.end());
+                double bestTime = 0.0;
+                double bestDist = std::abs(targetSeconds);
+                uint64_t sampleIndex = 1;
+                uint64_t dts = 0;
+                size_t kIdx = 0;
+                for (const auto& [count, delta] : track.stts) {
+                    const uint64_t runEnd = sampleIndex + count;
+                    while (kIdx < track.stss.size() && track.stss[kIdx] < runEnd) {
+                        if (track.stss[kIdx] >= sampleIndex) {
+                            const uint64_t offsetInRun = track.stss[kIdx] - sampleIndex;
+                            const double kfSec = static_cast<double>(dts + offsetInRun * delta) /
+                                static_cast<double>(track.timescale);
+                            if (kfSec <= upperBound) {
+                                const double dist = std::abs(kfSec - targetSeconds);
+                                if (dist < bestDist) { bestDist = dist; bestTime = kfSec; }
+                            }
+                        }
+                        ++kIdx;
+                    }
+                    dts += static_cast<uint64_t>(count) * delta;
+                    sampleIndex = runEnd;
+                    if (kIdx >= track.stss.size()) break;
+                }
+                return bestTime;
+            }
+        }
+        pos = boxEnd;
+    }
+    return std::nullopt;
+}
 
 void EnsureMediaFoundation() {
     if (g_mediaFoundationStarted.load(std::memory_order_acquire)) return;
@@ -406,6 +588,7 @@ public:
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || code == MF_MEDIA_ENGINE_EVENT_ERROR ||
             code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED ||
             code == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY ||
+            code == MF_MEDIA_ENGINE_EVENT_SEEKED ||
             code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
             code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             if (HWND window = window_.load()) {
@@ -444,7 +627,7 @@ bool Player::MatchesPrimaryAdapter() const {
 }
 
 void Player::Open(HWND window, HWND controller, UINT generation, const fs::path& path, bool muted, FitMode fit,
-    int volume, bool temporarilyMuted, double startTime, int speed) {
+    int volume, bool temporarilyMuted, double startTime, int speed, bool snapToKeyframe) {
     ComPtr<ID3D11Device> sharedDevice = std::move(device_);
     ComPtr<IDCompositionDevice> sharedComposition = std::move(composition_);
     std::wstring sharedAdapter = std::move(adapterName_);
@@ -459,6 +642,8 @@ void Player::Open(HWND window, HWND controller, UINT generation, const fs::path&
     audioPipelineActive_ = wantAudioModule;
     muted_ = muted || temporarilyMuted;
     startTime_ = startTime > 0.05 ? startTime : 0.0;
+    snapToKeyframe_ = snapToKeyframe;
+    sourcePath_ = path;
 
     EnsureMediaFoundation();
 
@@ -573,12 +758,13 @@ void Player::Ready() {
     if (ready_) return;
     Check(engine_->GetNativeVideoSize(&width_, &height_), L"读取视频尺寸失败");
     if (!width_ || !height_) throw Failure(L"文件没有可播放的视频画面", MF_E_INVALIDMEDIATYPE);
+    videoFrameReady_ = false;
+    surfacePresented_ = false;
+    seekingOnOpen_ = false;
     Check(extended_->EnableWindowlessSwapchainMode(TRUE), L"启用视频交换链失败");
     Resize();
     Check(extended_->GetVideoSwapchainHandle(&surfaceHandle_), L"读取视频交换链失败");
     Check(composition_->CreateSurfaceFromHandle(surfaceHandle_, &surface_), L"连接视频画面失败");
-    Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
-    Check(composition_->Commit(), L"提交视频画面失败");
     ready_ = true;
     if (speed_ != DefaultPlaybackSpeed) {
         const double rate = static_cast<double>(speed_) / 100.0;
@@ -588,12 +774,38 @@ void Player::Ready() {
     speedApplied_ = true;
     if (startTime_ > 0.05) {
         const double duration = engine_->GetDuration();
-        if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1)
-            engine_->SetCurrentTime(startTime_);
+        if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1) {
+            double seekTarget = startTime_;
+            if (snapToKeyframe_) {
+                if (const auto snapped = FindNearestMp4Keyframe(sourcePath_, startTime_, duration)) {
+                    seekTarget = *snapped > 0.05 ? std::min(*snapped + 0.005, duration - 0.1) : 0.0;
+                }
+            }
+            if (seekTarget > 0.05) {
+                HRESULT seekHr = extended_->SetCurrentTimeEx(seekTarget, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
+                if (FAILED(seekHr)) seekHr = engine_->SetCurrentTime(seekTarget);
+                if (SUCCEEDED(seekHr) && engine_->IsSeeking())
+                    seekingOnOpen_ = true;
+            }
+        }
         startTime_ = 0.0;
     }
     if (paused_) StepToFirstFrame();
     else Check(engine_->Play(), L"开始播放失败");
+}
+
+void Player::PresentSurface() {
+    if (surfacePresented_ || !ready_ || !visual_ || !surface_ || !composition_) return;
+    Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
+    Check(composition_->Commit(), L"提交视频画面失败");
+    surfacePresented_ = true;
+}
+
+void Player::EnsureSurfacePresented() {
+    if (!surfacePresented_) {
+        seekingOnOpen_ = false;
+        PresentSurface();
+    }
 }
 
 void Player::StepToFirstFrame() {
@@ -602,22 +814,40 @@ void Player::StepToFirstFrame() {
 }
 
 bool Player::HandlePlaybackEvent(DWORD event) {
+    if (event == MF_MEDIA_ENGINE_EVENT_SEEKED) {
+        seekingOnOpen_ = false;
+        if (ready_ && (videoFrameReady_ || firstFrame_ == FirstFrame::Shown))
+            PresentSurface();
+        return playbackValidated_ && surfacePresented_;
+    }
     if (event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) {
         videoFrameReady_ = true;
-        return playbackValidated_;
+        if (ready_ && (!seekingOnOpen_ || (engine_ && !engine_->IsSeeking()))) {
+            seekingOnOpen_ = false;
+            PresentSurface();
+        }
+        return playbackValidated_ && surfacePresented_;
     }
     if (!ready_ || !engine_) return false;
     if (firstFrame_ == FirstFrame::Stepping) {
         if (event != MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) return false;
         firstFrame_ = FirstFrame::Shown;
         playbackValidated_ = true;
+        if (!seekingOnOpen_ || !engine_->IsSeeking()) {
+            seekingOnOpen_ = false;
+            PresentSurface();
+        }
         if (!paused_) Check(engine_->Play(), L"恢复播放失败");
-        return true;
+        return surfacePresented_;
     }
     if (event != MF_MEDIA_ENGINE_EVENT_PLAYING) return false;
     firstFrame_ = FirstFrame::Shown;
     playbackValidated_ = true;
-    return true;
+    if (videoFrameReady_ && (!seekingOnOpen_ || !engine_->IsSeeking())) {
+        seekingOnOpen_ = false;
+        PresentSurface();
+    }
+    return surfacePresented_;
 }
 
 void Player::Resize(bool forceCommit) {
@@ -628,7 +858,7 @@ void Player::Resize(bool forceCommit) {
     const auto h = static_cast<UINT>(destination.bottom);
     if (!w || !h) return;
     if (videoStreamConfigured_ && lastVideoWidth_ == w && lastVideoHeight_ == h && lastVideoFit_ == fit_) {
-        if (forceCommit && ready_ && composition_) composition_->Commit();
+        if (forceCommit && surfacePresented_ && composition_) composition_->Commit();
         return;
     }
     MFVideoNormalizedRect source{0, 0, 1, 1};
@@ -650,7 +880,7 @@ void Player::Resize(bool forceCommit) {
     lastVideoHeight_ = h;
     lastVideoFit_ = fit_;
     videoStreamConfigured_ = true;
-    if (ready_ && composition_) composition_->Commit();
+    if (surfacePresented_ && composition_) composition_->Commit();
 }
 
 void Player::SetPaused(bool paused) {
@@ -720,8 +950,9 @@ void Player::Close() {
     lastVideoFit_ = FitMode::Fill;
     videoStreamConfigured_ = false;
     muted_ = true; audioPipelineActive_ = false; usingNv12_ = false; speedApplied_ = false;
-    volume_ = 100; speed_ = DefaultPlaybackSpeed; startTime_ = 0.0;
-    videoFrameReady_ = playbackValidated_ = false;
+    volume_ = 100; speed_ = DefaultPlaybackSpeed; startTime_ = 0.0; snapToKeyframe_ = false;
+    sourcePath_.clear();
+    videoFrameReady_ = playbackValidated_ = surfacePresented_ = seekingOnOpen_ = false;
     firstFrame_ = FirstFrame::Waiting;
 }
 }

@@ -71,6 +71,8 @@ private:
     static LRESULT CALLBACK ControllerProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK WallpaperProc(HWND, UINT, WPARAM, LPARAM);
     static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    static void CALLBACK CoveringWindowWinEventProc(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    static bool IsTrackedCoveringWindowEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild, HWND tracked);
     static void BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& resolved,
         std::vector<FolderSourceStatus>& statuses, std::vector<bool>& standaloneAvailable, size_t& libraryTruncated);
     static LibraryScanResult ComputeReconcile(Settings next, fs::path nextPending, fs::path nextFailed);
@@ -103,8 +105,8 @@ private:
     void RecoverDesktop();
     void HandleDesktopRecoveryFailure(DesktopRecovery reason, const Failure& error);
     bool ApplyWallpaper(const fs::path& path, const DesktopTarget* target);
-    void OpenWallpaper(double startTime = 0.0);
-    void OpenWallpaperOn(const DesktopTarget& target, double startTime = 0.0);
+    void OpenWallpaper(double startTime = 0.0, bool snapToKeyframe = false);
+    void OpenWallpaperOn(const DesktopTarget& target, double startTime = 0.0, bool snapToKeyframe = false);
     void RetainCurrentWallpaper();
     void CloseLoadedWallpaper();
     void DiscardRetainedWallpaper();
@@ -118,6 +120,8 @@ private:
     bool NeedsPolicyTimer() const;
     void UpdatePolicyTimer();
     void UpdateWinEventHooks(bool enabled);
+    void UpdateTrackedCoveringWindowHook(HWND window);
+    void UnhookTrackedCoveringWindow();
     void SyncPowerStatus();
     std::vector<fs::path> EligibleSlideshowWallpapers() const;
     fs::path PickNextSlideshowWallpaper(bool recordHistory = true);
@@ -141,10 +145,12 @@ private:
     PauseReason currentReason_{PauseReason::None};
     std::unique_ptr<Player> player_ = std::make_unique<Player>();
     RetainedWallpaper retained_;
-    HWND controller_{}, wallpaper_{}, lastCoveringWindow_{};
+    HWND controller_{}, wallpaper_{}, lastCoveringWindow_{}, trackedCoveringWindow_{};
+    DWORD trackedCoveringProcess_{}, trackedCoveringThread_{};
     HICON icon_{};
     HPOWERNOTIFY sessionPowerNotify_{}, powerSourceNotify_{}, powerSavingNotify_{};
     HWINEVENTHOOK winEventHooks_[3]{};
+    HWINEVENTHOOK coveringWindowHooks_[4]{};
     UINT generation_{}, lastGeneration_{}, taskbarCreated_{};
     NOTIFYICONDATAW tray_{};
     bool stopping_{}, exiting_{}, autoUnloaded_{}, policyTimerActive_{}, winEventHooksActive_{};
