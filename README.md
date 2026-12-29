@@ -1,4 +1,4 @@
-# WinWallpaper 1.0.0
+# WinWallpaper 1.0.1
 
 WinWallpaper 是 Windows 11 上的本地视频动态壁纸软件。管理界面使用微软 WinUI 3 / Windows App SDK 2.7.0 官方控件与 Mica；播放核心使用 C++20、Win32、Media Foundation、Direct3D 11 和 DirectComposition。支持主显示器。
 
