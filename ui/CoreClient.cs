@@ -57,6 +57,7 @@ public sealed record CoreState
     public bool MutedByOtherAudio { get; init; }
     public int SlideshowInterval { get; init; }
     public int SlideshowMode { get; init; }
+    public int Theme { get; init; }
     public int LibraryTruncated { get; init; }
     public bool Startup { get; init; }
     public bool StartupNeedsUpdate { get; init; }
@@ -84,7 +85,7 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
-    internal const int ExpectedProtocol = 6;
+    internal const int ExpectedProtocol = 7;
     internal const int MaxVideos = 500;
     internal const int MaxFolders = 50;
     internal const int MaxExcluded = 2000;
@@ -222,6 +223,7 @@ internal sealed class CoreClient
             state.BatteryPolicy is < 0 or > 2 ||
             state.SlideshowInterval is < 0 or > MaxSlideshowInterval ||
             state.SlideshowMode is < 0 or > 1 ||
+            state.Theme is < 0 or > 2 ||
             state.LibraryTruncated < 0 ||
             state.StartupNeedsUpdate && !state.Startup ||
             state.Import is null || new[] { state.Import.Added, state.Import.Duplicate, state.Import.Unavailable,

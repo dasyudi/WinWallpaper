@@ -49,7 +49,7 @@ public sealed partial class MainWindow : Window
     private Dictionary<string, bool>? standaloneAvailabilityCache;
     private bool updating, refreshing, closing, pausedByMinimize, coreDisconnected;
     private bool volumeDragActive, volumePointerDown, volumeCommitRunning, volumeCommitPending, volumeFinalCommitRequested;
-    private bool dialogOpen, compactCurrentCard, xamlRootSubscribed;
+    private bool dialogOpen, compactCurrentCard, xamlRootSubscribed, themeApplied;
     private DateTimeOffset lastMinSizeCheckAt = DateTimeOffset.MinValue;
     private ScrollViewer? videosScrollViewer;
     private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
@@ -273,16 +273,18 @@ public sealed partial class MainWindow : Window
 
     private void UpdateCaptionColors()
     {
-        var dark = Root.ActualTheme == ElementTheme.Dark;
+        if (closing || AppWindow?.TitleBar is not { } titleBar) return;
+        var dark = Root.RequestedTheme == ElementTheme.Dark ||
+            (Root.RequestedTheme == ElementTheme.Default && Root.ActualTheme == ElementTheme.Dark);
         var foreground = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
-        AppWindow.TitleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
-        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
-        AppWindow.TitleBar.ButtonForegroundColor = foreground;
-        AppWindow.TitleBar.ButtonInactiveForegroundColor = dark ? Microsoft.UI.Colors.DarkGray : Microsoft.UI.Colors.Gray;
-        AppWindow.TitleBar.ButtonHoverForegroundColor = foreground;
-        AppWindow.TitleBar.ButtonHoverBackgroundColor = dark ? Windows.UI.Color.FromArgb(32, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0);
-        AppWindow.TitleBar.ButtonPressedForegroundColor = foreground;
-        AppWindow.TitleBar.ButtonPressedBackgroundColor = dark ? Windows.UI.Color.FromArgb(48, 255, 255, 255) : Windows.UI.Color.FromArgb(36, 0, 0, 0);
+        titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonForegroundColor = foreground;
+        titleBar.ButtonInactiveForegroundColor = dark ? Microsoft.UI.Colors.DarkGray : Microsoft.UI.Colors.Gray;
+        titleBar.ButtonHoverForegroundColor = foreground;
+        titleBar.ButtonHoverBackgroundColor = dark ? Windows.UI.Color.FromArgb(32, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0);
+        titleBar.ButtonPressedForegroundColor = foreground;
+        titleBar.ButtonPressedBackgroundColor = dark ? Windows.UI.Color.FromArgb(48, 255, 255, 255) : Windows.UI.Color.FromArgb(36, 0, 0, 0);
     }
 
     private async Task RefreshAsync()
@@ -366,6 +368,12 @@ public sealed partial class MainWindow : Window
             SlideshowModeSelector.SelectedIndex = Math.Clamp(next.SlideshowMode, 0, 1);
             SlideshowOptionsPanel.Visibility = next.SlideshowInterval > 0 ? Visibility.Visible : Visibility.Collapsed;
             MuteOtherAudioToggle.IsOn = next.MuteOnOtherAudio;
+            ThemeSelector.SelectedIndex = Math.Clamp(next.Theme, 0, 2);
+            if (!themeApplied || next.Theme != previous.Theme)
+            {
+                themeApplied = true;
+                ApplyTheme(next.Theme);
+            }
             StartupToggle.IsOn = next.Startup;
             var startupUpdateVisibility = next.StartupNeedsUpdate ? Visibility.Visible : Visibility.Collapsed;
             StartupUpdateButton.Visibility = startupUpdateVisibility;
@@ -395,8 +403,7 @@ public sealed partial class MainWindow : Window
                 lastSourcesState = next;
                 UpdateSourcesView(next);
             }
-            RepairPathsButton.IsEnabled = !repairingPaths &&
-                (next.StandaloneFiles.Length > 0 || next.Videos.Length > 0 || next.Folders.Length > 0);
+            UpdateRepairPathsButton();
             if (!string.Equals(thumbnailPath, displayedWallpaper, StringComparison.OrdinalIgnoreCase))
             {
                 thumbnailPath = displayedWallpaper;
@@ -659,6 +666,7 @@ public sealed partial class MainWindow : Window
                 item.ApplyFileMetadata(exists, size, modified);
             if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 2)
                 UpdateLibraryView();
+            UpdateRepairPathsButton();
         }
         catch (OperationCanceledException) { }
         finally { metadataScanRunning = false; }
@@ -927,6 +935,7 @@ public sealed partial class MainWindow : Window
                     LibraryPage.Visibility == Visibility.Visible && videos.Contains(item) &&
                     ReferenceEquals(container.Content, item)));
             if (closing) return;
+            if (item.IsMissing) UpdateRepairPathsButton();
             if (item.Thumbnail is not null) TrackCachedThumbnail(item);
             if (!string.Equals(item.Path, thumbnailPath, StringComparison.OrdinalIgnoreCase)) return;
             CurrentThumbnail.Source = item.Thumbnail;
@@ -1179,6 +1188,7 @@ public sealed partial class MainWindow : Window
             await new ContentDialog
             {
                 XamlRoot = Root.XamlRoot,
+                RequestedTheme = Root.RequestedTheme,
                 Title = Path.GetFileName(video),
                 Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
                 CloseButtonText = "关闭"
@@ -1299,9 +1309,47 @@ public sealed partial class MainWindow : Window
             if (!closing && state.Error.Length == 0)
                 ShowImportMessage("已恢复被排除的壁纸", Path.GetFileName(entry.Path), InfoBarSeverity.Success, autoClose: true);
         }
-        else if (entry.IsFolder) await SendAsync("remove-folder", entry.Path);
+        else if (entry.IsFolder) await ConfirmAndRemoveFolderAsync(entry);
         else if (FindItem(entry.Path) is { } item) await RemoveWallpaperAsync(item);
         else await SendAsync("remove", entry.Path);
+    }
+
+    internal static string BuildRemoveFolderMessage(SourceEntry entry)
+    {
+        var summary = entry.IsAvailable && !string.IsNullOrWhiteSpace(entry.Detail)
+            ? $"（{entry.Detail}）"
+            : "";
+        return $"确定要从壁纸来源中移除该文件夹{summary}吗？\n\n{entry.Path}\n\n移除后会清除该文件夹内壁纸的适配、声音和倍速设置，不会删除磁盘上的原文件。";
+    }
+
+    private async Task ConfirmAndRemoveFolderAsync(SourceEntry entry)
+    {
+        if (closing || dialogOpen) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+            Title = "移除壁纸文件夹",
+            Content = new TextBlock
+            {
+                Text = BuildRemoveFolderMessage(entry),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true
+            },
+            PrimaryButtonText = "移除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        ContentDialogResult result;
+        dialogOpen = true;
+        try { result = await dialog.ShowAsync(); }
+        finally { dialogOpen = false; }
+        if (result == ContentDialogResult.Primary && !closing)
+        {
+            await SendAsync("remove-folder", entry.Path);
+            if (!closing && state.Error.Length == 0)
+                ShowImportMessage("已移除壁纸文件夹", entry.Path, InfoBarSeverity.Informational, autoClose: true);
+        }
     }
 
     private async void RestoreAllExcluded_Click(object sender, RoutedEventArgs args)
@@ -1649,10 +1697,53 @@ public sealed partial class MainWindow : Window
         next.Videos.Length > 1 || (next.Videos.Length == 1 &&
             !string.Equals(next.Videos[0], displayedWallpaper, StringComparison.OrdinalIgnoreCase));
     private string DisplayedWallpaperPath => state.PendingVideo.Length != 0 ? state.PendingVideo : state.Active;
+    internal static ElementTheme ResolveAppTheme(int theme) => theme switch
+    {
+        1 => ElementTheme.Light,
+        2 => ElementTheme.Dark,
+        _ => ElementTheme.Default
+    };
+
+    private void ApplyTheme(int theme)
+    {
+        var resolved = ResolveAppTheme(theme);
+        if (Root.RequestedTheme != resolved) Root.RequestedTheme = resolved;
+        UpdateCaptionColors();
+    }
+
+    internal static int CountMissingTargets(CoreState next, IEnumerable<VideoItem> items)
+    {
+        var missingVideos = items.Count(item => item.IsMissing);
+        var unavailableFolders = next.Folders.Count(folder => !folder.Available);
+        var total = missingVideos + unavailableFolders;
+        if (total == 0 && next.ErrorVideoMissing) total = 1;
+        return total;
+    }
+
+    internal bool IsRepairPathsHighlighted => RepairPathsIcon.Visibility == Visibility.Visible;
+
+    private void UpdateRepairPathsButton()
+    {
+        RepairPathsButton.IsEnabled = !repairingPaths &&
+            (state.StandaloneFiles.Length > 0 || state.Videos.Length > 0 || state.Folders.Length > 0);
+        var missing = CountMissingTargets(state, library);
+        var highlight = missing > 0;
+        var style = highlight
+            ? Root.Resources["RepairHighlightButtonStyle"] as Style
+            : Application.Current.Resources["DefaultButtonStyle"] as Style;
+        if (style is not null && !ReferenceEquals(RepairPathsButton.Style, style))
+            RepairPathsButton.Style = style;
+        RepairPathsIcon.Visibility = highlight ? Visibility.Visible : Visibility.Collapsed;
+        RepairPathsLabel.Text = highlight ? $"修复路径 ({missing})" : "修复路径";
+        ToolTipService.SetToolTip(RepairPathsButton, highlight
+            ? $"发现 {missing} 项缺失壁纸或不可用目录，点击修复路径"
+            : "刷新壁纸路径并自动找回改名或移动的壁纸");
+    }
+
     private void UpdateVolumeReadout(bool muted, int volume, bool mutedByOtherAudio = false)
     {
         CurrentVolumeLabel.Text = $"{volume}%";
-        CurrentMuteIcon.Glyph = muted || volume == 0 ? "\uE74F" : "\uE995";
+        CurrentMuteIcon.Glyph = muted || volume == 0 ? "\uE74F" : "\uE767";
         var tooltip = mutedByOtherAudio
             ? "已因其他应用发声自动静音（点击改为手动静音）"
             : muted || volume == 0 ? "恢复声音" : "静音播放";
@@ -1775,6 +1866,14 @@ public sealed partial class MainWindow : Window
         await SendAsync("slideshow", interval.ToString(), mode.ToString());
     }
     private async void MuteOtherAudio_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("mute-other-audio", MuteOtherAudioToggle.IsOn ? "1" : "0"); }
+    private async void Theme_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (updating || closing || ThemeSelector.SelectedIndex < 0) return;
+        var selected = Math.Clamp(ThemeSelector.SelectedIndex, 0, 2);
+        themeApplied = true;
+        ApplyTheme(selected);
+        await SendAsync("theme", selected.ToString());
+    }
     private async void Startup_Toggled(object sender, RoutedEventArgs args) { if (!updating) await SendAsync("startup", StartupToggle.IsOn ? "1" : "0"); }
     private async void StartupUpdate_Click(object sender, RoutedEventArgs args)
     {

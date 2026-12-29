@@ -35,11 +35,13 @@ public sealed partial class MainWindow
                 Root.RequestedTheme = theme;
                 Navigation.ApplyTemplate();
                 ImportButton.ApplyTemplate();
+                RepairPathsButton.ApplyTemplate();
                 CoverageSelector.ApplyTemplate();
                 BatteryPolicySelector.ApplyTemplate();
                 SlideshowIntervalSelector.ApplyTemplate();
                 SlideshowModeSelector.ApplyTemplate();
                 MuteOtherAudioToggle.ApplyTemplate();
+                ThemeSelector.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
@@ -63,12 +65,13 @@ public sealed partial class MainWindow
                 "volume slider defers audio-pipeline boundary rebuilds until release while allowing live in-place gain drag");
             var destinations = Navigation.MenuItems.Cast<NavigationViewItem>().ToArray();
             Expect(destinations.Length == 2 && destinations.Select(destination => destination.Content as string).SequenceEqual(["壁纸", "设置"]) &&
+                Navigation.OpenPaneLength == 88 && Navigation.CompactPaneLength == 88 &&
                 Navigation.CompactModeThresholdWidth == 0 && Navigation.ExpandedModeThresholdWidth == 0 &&
                 destinations.All(destination => destination.Icon is null &&
                     destination.ContentTemplate.LoadContent() is StackPanel { Orientation: Orientation.Vertical, HorizontalAlignment: HorizontalAlignment.Center } content &&
                     content.Children.Count == 2 && content.Children[0] is SymbolIcon { HorizontalAlignment: HorizontalAlignment.Center } &&
                     content.Children[1] is TextBlock { TextAlignment: TextAlignment.Center, HorizontalAlignment: HorizontalAlignment.Center }),
-                "navigation exposes two short labels, never collapses, and centers the icon above the text");
+                "navigation exposes a compact 88 DIP rail with two centered icon-over-label items");
             Navigation.SelectedItem = destinations[1];
             Expect(PlaybackPage.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Collapsed &&
                 WallpaperSearch.Visibility == Visibility.Collapsed, "settings navigation hides the library search");
@@ -111,8 +114,15 @@ public sealed partial class MainWindow
                 firstModes[0].GroupName != secondModes[0].GroupName, "wallpaper fit menu choices are independent radio groups");
             Expect(((ToggleMenuFlyoutItem)firstMenu.Items[3]).IsChecked && !((ToggleMenuFlyoutItem)secondMenu.Items[3]).IsChecked,
                 "each wallpaper context menu shows its own mute preference");
+            var firstMuteIcon = (((ToggleMenuFlyoutItem)firstMenu.Items[3]).Icon as FontIcon)?.Glyph;
+            var secondMuteIcon = (((ToggleMenuFlyoutItem)secondMenu.Items[3]).Icon as FontIcon)?.Glyph;
             var firstVolume = (MenuFlyoutSubItem)firstMenu.Items[4];
             var secondVolume = (MenuFlyoutSubItem)secondMenu.Items[4];
+            var firstVolumeIcon = (firstVolume.Icon as FontIcon)?.Glyph;
+            var secondVolumeIcon = (secondVolume.Icon as FontIcon)?.Glyph;
+            Expect(firstMuteIcon == "\uE74F" && firstVolumeIcon == "\uE74F" &&
+                secondMuteIcon == "\uE767" && secondVolumeIcon == "\uE767",
+                "wallpaper context menu mute and volume icons stay semantically consistent");
             Expect(firstVolume.Text == "音量（100%）" && secondVolume.Text == "音量（50%）" &&
                 ((RadioMenuFlyoutItem)firstVolume.Items[0]).IsChecked &&
                 ((RadioMenuFlyoutItem)secondVolume.Items[2]).IsChecked,
@@ -276,8 +286,24 @@ public sealed partial class MainWindow
                 emptyFolderSources.Count == 1 && emptyFolderSources[0].RelocateVisibility == Visibility.Visible &&
                 EmptyFoldersCard.Visibility == Visibility.Visible &&
                 excludedSources.Count == 1 && excludedSources[0].IsExcluded && ExcludedWallpapersCard.Visibility == Visibility.Visible &&
-                RepairPathsButton.IsEnabled,
-                "settings sources avoid churn on unrelated state updates and expose folder relocation, excluded restore and truncation notice");
+                RepairPathsButton.IsEnabled && IsRepairPathsHighlighted && RepairPathsLabel.Text == "修复路径 (1)",
+                "settings sources avoid churn on unrelated state updates, highlight repair paths when sources are missing, and expose folder relocation, excluded restore and truncation notice");
+            var confirmMessage = BuildRemoveFolderMessage(videoSources[0]);
+            Expect(confirmMessage.Contains(@"C:\SharedFolder", StringComparison.Ordinal) &&
+                confirmMessage.Contains("3 个视频", StringComparison.Ordinal) &&
+                confirmMessage.Contains("不会删除磁盘上的原文件", StringComparison.Ordinal),
+                "folder removal confirmation dialog message describes the target folder and non-destructive removal");
+
+            // Theme preference binding and mapping (0 = System, 1 = Light, 2 = Dark).
+            ApplyState(state with { Theme = 1 });
+            Expect(ThemeSelector.SelectedIndex == 1 && Root.RequestedTheme == ElementTheme.Light,
+                "theme selector applies Light theme from core state");
+            ApplyState(state with { Theme = 2 });
+            Expect(ThemeSelector.SelectedIndex == 2 && Root.RequestedTheme == ElementTheme.Dark,
+                "theme selector applies Dark theme from core state");
+            ApplyState(state with { Theme = 0 });
+            Expect(ThemeSelector.SelectedIndex == 0 && Root.RequestedTheme == ElementTheme.Default,
+                "theme selector restores System default theme from core state");
 
             // Filter and sort controls on library page.
             ApplyState(new CoreState
@@ -299,11 +325,22 @@ public sealed partial class MainWindow
             ApplyState(new CoreState
             {
                 Version = CoreClient.ExpectedVersion,
+                Videos = [options.Video],
+                VideoSettings = [new()],
+                StandaloneFiles = [options.Video],
+                StandaloneFileStates = [true]
+            });
+            Expect(RepairPathsButton.IsEnabled && !IsRepairPathsHighlighted && RepairPathsLabel.Text == "修复路径",
+                "repair button stays unhighlighted when no missing files or unavailable folders exist");
+            ApplyState(new CoreState
+            {
+                Version = CoreClient.ExpectedVersion,
                 Folders = [new() { Path = @"C:\EmptyFolder", Available = false, VideoCount = 0 }]
             });
-            Expect(RepairPathsButton.IsEnabled, "refresh/repair button stays enabled when folder sources exist");
+            Expect(RepairPathsButton.IsEnabled && IsRepairPathsHighlighted && RepairPathsLabel.Text == "修复路径 (1)",
+                "repair button highlights when unavailable folder sources exist");
             ApplyState(new CoreState { Version = CoreClient.ExpectedVersion });
-            Expect(videos.Count == 0 && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed &&
+            Expect(videos.Count == 0 && !IsRepairPathsHighlighted && !StartupToggle.IsOn && StartupUpdateButton.Visibility == Visibility.Collapsed &&
                 StartupUpdatePanel.Visibility == Visibility.Collapsed && EmptyFoldersCard.Visibility == Visibility.Collapsed &&
                 ExcludedWallpapersCard.Visibility == Visibility.Collapsed && LibraryTruncatedBanner.Visibility == Visibility.Collapsed &&
                 NotificationHost.Visibility == Visibility.Collapsed,
