@@ -326,9 +326,10 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
         const auto candidate = fs::absolute(video);
         app.settings_.videos = {candidate};
         app.settings_.pauseFullscreen = false;
-        bool firstFrameStepped{}, resumeDuringFrameStep{};
+        bool firstFrameStepped{}, resumeDuringFrameStep{}, deferredSurfaceOnReady{};
         const auto selectPausedVideo = [&] {
             firstFrameStepped = false;
+            deferredSurfaceOnReady = false;
             app.settings_.manualPaused = app.policy_.manual = true;
             app.currentReason_ = PauseReason::Manual;
             app.pendingVideo_ = candidate;
@@ -345,9 +346,13 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
                         const auto event = static_cast<DWORD>(message.lParam);
                         if (event == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) firstFrameStepped = true;
                         app.OnController(window.handle, message.message, message.wParam, message.lParam);
-                        if (resumeDuringFrameStep && event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
-                            resumeDuringFrameStep = false;
-                            app.ReceiveCommand(L"resume");
+                        if (event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
+                            if (app.player_->IsReady() && !app.player_->HasSurfacePresented())
+                                deferredSurfaceOnReady = true;
+                            if (resumeDuringFrameStep) {
+                                resumeDuringFrameStep = false;
+                                app.ReceiveCommand(L"resume");
+                            }
                         }
                     } else {
                         TranslateMessage(&message);
@@ -361,10 +366,11 @@ int RunPausedSwitchTest(const fs::path& video, const fs::path& directory) {
         selectPausedVideo();
         const bool switched = waitFor(committed, app.playbackReadyBy_);
         const auto saved = Settings::Load(data);
-        if (!switched || !firstFrameStepped || !app.LastError().empty() || !app.player_->IsReady() ||
+        if (!switched || !firstFrameStepped || !deferredSurfaceOnReady || !app.player_->HasSurfacePresented() ||
+            !app.LastError().empty() || !app.player_->IsReady() ||
             !app.player_->IsPaused() || !saved.manualPaused || !SameVideoPath(saved.active, candidate))
             throw Failure(L"暂停时没有完成新壁纸的首帧显示和保存", E_FAIL);
-        report << "PASS selecting a video while paused steps to its first frame before saving the wallpaper\n";
+        report << "PASS selecting a video while paused defers surface commit until the first frame step completes\n";
         const auto pausedAt = app.player_->Time();
         waitFor([] { return false; }, GetTickCount64() + 500);
         if (pausedAt <= 0 || !app.player_->IsPaused() || std::abs(app.player_->Time() - pausedAt) > 0.05 ||
@@ -1266,6 +1272,53 @@ int RunSettingsTest(const fs::path& directory) {
         Expect(!app.CanAutoAdvanceSlideshow(), "slideshow does not hijack desktop when no wallpaper is active");
         app.ReceiveCommand(L"slideshow\n0\n0");
 
+        // Targeted covering-window WinEvent filtering and hook lifecycle (close, hide, cloak, drag-restore/resize).
+        const HWND fakeTracked = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
+        const HWND fakeOther = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5678));
+        Expect(App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_DESTROY, fakeTracked, OBJID_WINDOW, CHILDID_SELF, fakeTracked) &&
+            App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_HIDE, fakeTracked, OBJID_WINDOW, CHILDID_SELF, fakeTracked) &&
+            App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_LOCATIONCHANGE, fakeTracked, OBJID_WINDOW, CHILDID_SELF, fakeTracked) &&
+            App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_CLOAKED, fakeTracked, OBJID_WINDOW, CHILDID_SELF, fakeTracked),
+            "tracked covering window event filter matches destroy, hide, location-change (drag/restore) and cloak events");
+        Expect(!App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_SHOW, fakeTracked, OBJID_WINDOW, CHILDID_SELF, fakeTracked) &&
+            !App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_LOCATIONCHANGE, fakeOther, OBJID_WINDOW, CHILDID_SELF, fakeTracked) &&
+            !App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_LOCATIONCHANGE, fakeTracked, OBJID_CARET, CHILDID_SELF, fakeTracked) &&
+            !App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_LOCATIONCHANGE, fakeTracked, OBJID_WINDOW, 1, fakeTracked) &&
+            !App::IsTrackedCoveringWindowEvent(EVENT_OBJECT_DESTROY, fakeTracked, OBJID_WINDOW, CHILDID_SELF, nullptr),
+            "tracked covering window event filter ignores unrelated events, windows, objects and child elements");
+        {
+            struct MessageWindow {
+                HWND handle = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+                ~MessageWindow() { if (handle && IsWindow(handle)) DestroyWindow(handle); }
+            } dummyController, targetA, targetB;
+            CheckWin(dummyController.handle && targetA.handle && targetB.handle, L"创建覆盖钩子测试窗口失败");
+            App hookApp(Options{.testSession = true, .dataDirectory = data});
+            hookApp.controller_ = dummyController.handle;
+            hookApp.winEventHooksActive_ = true;
+            hookApp.UpdateTrackedCoveringWindowHook(targetA.handle);
+            const HWINEVENTHOOK firstLocationHook = hookApp.coveringWindowHooks_[2];
+            Expect(hookApp.trackedCoveringWindow_ == targetA.handle &&
+                hookApp.coveringWindowHooks_[0] && hookApp.coveringWindowHooks_[1] &&
+                hookApp.coveringWindowHooks_[2] && hookApp.coveringWindowHooks_[3],
+                "tracking a covering window installs targeted destroy, hide, location-change and cloak hooks");
+            hookApp.UpdateTrackedCoveringWindowHook(targetA.handle);
+            Expect(hookApp.coveringWindowHooks_[2] == firstLocationHook,
+                "re-tracking the same covering window keeps existing hooks without churn");
+            hookApp.UpdateTrackedCoveringWindowHook(targetB.handle);
+            Expect(hookApp.trackedCoveringWindow_ == targetB.handle &&
+                hookApp.coveringWindowHooks_[0] && hookApp.coveringWindowHooks_[1] &&
+                hookApp.coveringWindowHooks_[2] && hookApp.coveringWindowHooks_[3],
+                "switching to another covering window retargets the hooks cleanly");
+            DestroyWindow(targetB.handle);
+            targetB.handle = nullptr;
+            hookApp.UpdateTrackedCoveringWindowHook(hookApp.trackedCoveringWindow_);
+            Expect(!hookApp.trackedCoveringWindow_ && !hookApp.coveringWindowHooks_[0] &&
+                !hookApp.coveringWindowHooks_[1] && !hookApp.coveringWindowHooks_[2] && !hookApp.coveringWindowHooks_[3],
+                "destroying a tracked covering window unhooks and clears tracked state");
+            hookApp.controller_ = nullptr;
+            hookApp.winEventHooksActive_ = false;
+        }
+
         Expect(!app.Controller() && !app.Wallpaper() && !app.VideoPlayer().IsReady(), "verification never creates desktop windows or starts playback");
     } catch (const Failure& error) {
         report << "FAIL " << Utf8(error.message + L" " + Hex(error.code)) << '\n'; failed = true;
@@ -1465,8 +1518,11 @@ int RunAudioTest(const fs::path& video, const fs::path& directory) {
         const double savedPos = app.player_->Time();
         app.Stop(false);
         app.OpenWallpaperOn(desktop, savedPos);
-        Expect(pump([&] { return app.player_->IsReady() && app.player_->Time() >= savedPos - 0.25; }, 8000),
-            "reopening with a saved resume timestamp seeks near the prior playback position");
+        Expect(!app.player_->HasSurfacePresented(),
+            "new player with saved resume timestamp does not commit an empty surface before first frame");
+        Expect(pump([&] { return app.player_->IsReady() && app.player_->HasSurfacePresented() &&
+            app.player_->Time() >= savedPos - 0.25; }, 8000),
+            "reopening with a saved resume timestamp seeks near the prior playback position and presents the decoded surface");
 
         // 5. Runtime volume 25 -> 0 => shuts down audio pipeline and drops active WASAPI streams to 0.
         app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n0");
@@ -1496,13 +1552,15 @@ int RunAudioTest(const fs::path& video, const fs::path& directory) {
         // 7. Paused audio toggle preserves paused state across seamless audio reload.
         app.ReceiveCommand(L"pause");
         app.ReceiveCommand(L"video-mute\n" + input.wstring() + L"\n0");
-        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && app.player_->HasAudioPipeline(); }, 8000) &&
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() &&
+            app.player_->HasSurfacePresented() && app.player_->HasAudioPipeline(); }, 8000) &&
             app.player_->IsPaused(),
-            "enabling audio while paused reloads seamlessly and preserves pause");
+            "enabling audio while paused reloads seamlessly, presents the frame and preserves pause");
         app.ReceiveCommand(L"video-volume\n" + input.wstring() + L"\n0");
-        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() && !app.player_->HasAudioPipeline(); }, 8000) &&
+        Expect(pump([&] { return !app.audioReloading_ && !app.HasRetainedWallpaper() && app.player_->IsReady() &&
+            app.player_->HasSurfacePresented() && !app.player_->HasAudioPipeline(); }, 8000) &&
             app.player_->IsPaused() && !app.player_->EngineHasAudio(),
-            "setting volume to 0 while paused shuts down audio module and preserves pause");
+            "setting volume to 0 while paused shuts down audio module, presents the frame and preserves pause");
         pump([] { return false; }, 250);
         const auto pausedZeroCounts = CountProcessAudioSessions(selfPid);
         report << "INFO paused_zero_active=" << pausedZeroCounts.active << " paused_zero_inactive=" << pausedZeroCounts.inactive << '\n';

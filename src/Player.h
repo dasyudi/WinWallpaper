@@ -28,6 +28,7 @@ public:
     void Ready();
     // Returns true once a pending wallpaper is ready to be saved.
     bool HandlePlaybackEvent(DWORD event);
+    void EnsureSurfacePresented();
     void Resize(bool forceCommit = false);
     void SetPaused(bool paused);
     void SetMuted(bool muted);
@@ -40,6 +41,7 @@ public:
     bool HasVideoFrame() const { return videoFrameReady_; }
     bool HasPlaybackValidated() const { return playbackValidated_; }
     bool HasFirstFrameShown() const { return firstFrame_ == FirstFrame::Shown; }
+    bool HasSurfacePresented() const { return surfacePresented_; }
     bool IsPaused() const { return !engine_ || engine_->IsPaused(); }
     bool IsMuted() const { return engine_ && (muted_ || engine_->GetMuted()); }
     int Volume() const { return volume_; }
@@ -55,13 +57,14 @@ public:
     std::wstring AdapterName() const { return adapterName_; }
 private:
     enum class FirstFrame { Waiting, Stepping, Shown };
+    void PresentSurface();
     void StepToFirstFrame();
     HWND window_{};
     bool ready_{}, paused_{};
     bool muted_{true}, audioPipelineActive_{}, usingNv12_{}, speedApplied_{};
     int volume_{100}, speed_{DefaultPlaybackSpeed};
     double startTime_{};
-    bool videoFrameReady_{}, playbackValidated_{};
+    bool videoFrameReady_{}, playbackValidated_{}, surfacePresented_{}, seekingOnOpen_{};
     FirstFrame firstFrame_{FirstFrame::Waiting};
     DWORD width_{}, height_{};
     UINT lastVideoWidth_{}, lastVideoHeight_{};

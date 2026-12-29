@@ -406,6 +406,7 @@ public:
         if (code == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || code == MF_MEDIA_ENGINE_EVENT_ERROR ||
             code == MF_MEDIA_ENGINE_EVENT_PLAYING || code == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED ||
             code == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY ||
+            code == MF_MEDIA_ENGINE_EVENT_SEEKED ||
             code == MF_MEDIA_ENGINE_EVENT_RESOURCELOST ||
             code == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) {
             if (HWND window = window_.load()) {
@@ -573,12 +574,13 @@ void Player::Ready() {
     if (ready_) return;
     Check(engine_->GetNativeVideoSize(&width_, &height_), L"读取视频尺寸失败");
     if (!width_ || !height_) throw Failure(L"文件没有可播放的视频画面", MF_E_INVALIDMEDIATYPE);
+    videoFrameReady_ = false;
+    surfacePresented_ = false;
+    seekingOnOpen_ = false;
     Check(extended_->EnableWindowlessSwapchainMode(TRUE), L"启用视频交换链失败");
     Resize();
     Check(extended_->GetVideoSwapchainHandle(&surfaceHandle_), L"读取视频交换链失败");
     Check(composition_->CreateSurfaceFromHandle(surfaceHandle_, &surface_), L"连接视频画面失败");
-    Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
-    Check(composition_->Commit(), L"提交视频画面失败");
     ready_ = true;
     if (speed_ != DefaultPlaybackSpeed) {
         const double rate = static_cast<double>(speed_) / 100.0;
@@ -588,12 +590,28 @@ void Player::Ready() {
     speedApplied_ = true;
     if (startTime_ > 0.05) {
         const double duration = engine_->GetDuration();
-        if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1)
-            engine_->SetCurrentTime(startTime_);
+        if (std::isfinite(duration) && duration > 0.2 && startTime_ < duration - 0.1) {
+            if (SUCCEEDED(engine_->SetCurrentTime(startTime_)) && engine_->IsSeeking())
+                seekingOnOpen_ = true;
+        }
         startTime_ = 0.0;
     }
     if (paused_) StepToFirstFrame();
     else Check(engine_->Play(), L"开始播放失败");
+}
+
+void Player::PresentSurface() {
+    if (surfacePresented_ || !ready_ || !visual_ || !surface_ || !composition_) return;
+    Check(visual_->SetContent(surface_.Get()), L"显示视频画面失败");
+    Check(composition_->Commit(), L"提交视频画面失败");
+    surfacePresented_ = true;
+}
+
+void Player::EnsureSurfacePresented() {
+    if (!surfacePresented_) {
+        seekingOnOpen_ = false;
+        PresentSurface();
+    }
 }
 
 void Player::StepToFirstFrame() {
@@ -602,22 +620,40 @@ void Player::StepToFirstFrame() {
 }
 
 bool Player::HandlePlaybackEvent(DWORD event) {
+    if (event == MF_MEDIA_ENGINE_EVENT_SEEKED) {
+        seekingOnOpen_ = false;
+        if (ready_ && (videoFrameReady_ || firstFrame_ == FirstFrame::Shown))
+            PresentSurface();
+        return playbackValidated_ && surfacePresented_;
+    }
     if (event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) {
         videoFrameReady_ = true;
-        return playbackValidated_;
+        if (ready_ && (!seekingOnOpen_ || (engine_ && !engine_->IsSeeking()))) {
+            seekingOnOpen_ = false;
+            PresentSurface();
+        }
+        return playbackValidated_ && surfacePresented_;
     }
     if (!ready_ || !engine_) return false;
     if (firstFrame_ == FirstFrame::Stepping) {
         if (event != MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED) return false;
         firstFrame_ = FirstFrame::Shown;
         playbackValidated_ = true;
+        if (!seekingOnOpen_ || !engine_->IsSeeking()) {
+            seekingOnOpen_ = false;
+            PresentSurface();
+        }
         if (!paused_) Check(engine_->Play(), L"恢复播放失败");
-        return true;
+        return surfacePresented_;
     }
     if (event != MF_MEDIA_ENGINE_EVENT_PLAYING) return false;
     firstFrame_ = FirstFrame::Shown;
     playbackValidated_ = true;
-    return true;
+    if (videoFrameReady_ && (!seekingOnOpen_ || !engine_->IsSeeking())) {
+        seekingOnOpen_ = false;
+        PresentSurface();
+    }
+    return surfacePresented_;
 }
 
 void Player::Resize(bool forceCommit) {
@@ -628,7 +664,7 @@ void Player::Resize(bool forceCommit) {
     const auto h = static_cast<UINT>(destination.bottom);
     if (!w || !h) return;
     if (videoStreamConfigured_ && lastVideoWidth_ == w && lastVideoHeight_ == h && lastVideoFit_ == fit_) {
-        if (forceCommit && ready_ && composition_) composition_->Commit();
+        if (forceCommit && surfacePresented_ && composition_) composition_->Commit();
         return;
     }
     MFVideoNormalizedRect source{0, 0, 1, 1};
@@ -650,7 +686,7 @@ void Player::Resize(bool forceCommit) {
     lastVideoHeight_ = h;
     lastVideoFit_ = fit_;
     videoStreamConfigured_ = true;
-    if (ready_ && composition_) composition_->Commit();
+    if (surfacePresented_ && composition_) composition_->Commit();
 }
 
 void Player::SetPaused(bool paused) {
@@ -721,7 +757,7 @@ void Player::Close() {
     videoStreamConfigured_ = false;
     muted_ = true; audioPipelineActive_ = false; usingNv12_ = false; speedApplied_ = false;
     volume_ = 100; speed_ = DefaultPlaybackSpeed; startTime_ = 0.0;
-    videoFrameReady_ = playbackValidated_ = false;
+    videoFrameReady_ = playbackValidated_ = surfacePresented_ = seekingOnOpen_ = false;
     firstFrame_ = FirstFrame::Waiting;
 }
 }
