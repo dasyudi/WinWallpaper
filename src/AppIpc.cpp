@@ -70,6 +70,7 @@ void App::PublishStatus() {
     body.append(",\"MutedByOtherAudio\":"); body.append(otherAudioMuted_ ? "true" : "false");
     body.append(",\"SlideshowInterval\":"); body.append(std::to_string(std::clamp(settings_.slideshowInterval, 0, MaxSlideshowInterval)));
     body.append(",\"SlideshowMode\":"); body.append(std::to_string(static_cast<int>(settings_.slideshowMode)));
+    body.append(",\"Theme\":"); body.append(std::to_string(static_cast<int>(settings_.theme)));
     body.append(",\"LibraryTruncated\":"); body.append(std::to_string(libraryTruncated_));
     body.append(",\"Startup\":"); body.append(startup != StartupState::Disabled ? "true" : "false");
     body.append(",\"StartupNeedsUpdate\":"); body.append(startup == StartupState::NeedsUpdate ? "true" : "false");
@@ -296,6 +297,10 @@ bool App::ReceiveCommand(const std::wstring& text) {
     }
     case CommandKind::NextWallpaper:
         accepted = AdvanceSlideshow(true); break;
+    case CommandKind::Theme:
+        settings_.theme = static_cast<AppTheme>(std::stoi(argument()));
+        ApplyMenuTheme(false);
+        Save(); break;
     case CommandKind::Startup:
         if (options_.smoke || options_.testSession) throw Failure(L"测试会话不修改系统启动项", E_ACCESSDENIED);
         SetStartupEnabled(argument() == L"1");

@@ -25,14 +25,17 @@ HICON MakeIcon() {
     Check(LoadIconMetric(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), LIM_SMALL, &icon), L"加载应用图标失败");
     return icon;
 }
-void EnableDarkMenus(bool flushOnly = false) {
+void SetUxMenuTheme(AppTheme theme, bool flushOnly = false) {
     static HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!uxtheme) return;
     using SetPreferredAppModeFn = int(WINAPI*)(int);
     using FlushMenuThemesFn = void(WINAPI*)();
     if (!flushOnly) {
-        if (auto setMode = reinterpret_cast<SetPreferredAppModeFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(135))))
-            setMode(1); // AllowDark
+        if (auto setMode = reinterpret_cast<SetPreferredAppModeFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)))) {
+            // 1 = AllowDark (follow system), 2 = ForceDark, 3 = ForceLight
+            const int mode = theme == AppTheme::Dark ? 2 : theme == AppTheme::Light ? 3 : 1;
+            setMode(mode);
+        }
     }
     if (auto flush = reinterpret_cast<FlushMenuThemesFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(136))))
         flush();
@@ -196,7 +199,7 @@ void App::RegisterClasses() {
 }
 int App::Run() {
     RegisterClasses();
-    if (!options_.smoke && !options_.testSession) EnableDarkMenus(false);
+    if (!options_.smoke && !options_.testSession) ApplyMenuTheme(false);
     const auto controllerClass = options_.smoke ? L"Wallpaper.Controller.Smoke" : options_.testSession ? L"Wallpaper.Controller.UITest" : ControllerClass;
     controller_ = CreateWindowExW(WS_EX_TOOLWINDOW, controllerClass, AppName, WS_POPUP,
         0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), this);
@@ -1529,6 +1532,10 @@ void App::Command(UINT id) {
     default: break;
     }
 }
+void App::ApplyMenuTheme(bool flushOnly) const {
+    if (options_.smoke || options_.testSession) return;
+    SetUxMenuTheme(settings_.theme, flushOnly);
+}
 void App::AddTray() {
     tray_ = {}; tray_.cbSize = sizeof(tray_); tray_.hWnd = controller_; tray_.uID = 1;
     tray_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; tray_.uCallbackMessage = MsgTray; tray_.hIcon = icon_;
@@ -1553,7 +1560,7 @@ void App::Balloon(const std::wstring& message, bool error) {
     tray_.dwInfoFlags = error ? NIIF_WARNING : NIIF_INFO; Shell_NotifyIconW(NIM_MODIFY, &tray_);
 }
 void App::TrayMenu() {
-    if (!options_.smoke && !options_.testSession) EnableDarkMenus(true);
+    ApplyMenuTheme(true);
     HMENU menu = CreatePopupMenu();
     const auto& current = PlaybackPath();
     if (!current.empty()) {
@@ -1724,7 +1731,7 @@ LRESULT App::OnController(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         CompleteAsyncRescan();
         return 0;
     case WM_SETTINGCHANGE:
-        if (!options_.smoke && !options_.testSession) EnableDarkMenus(true);
+        ApplyMenuTheme(true);
         return 0;
     case MsgTray:
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP) TrayMenu();

@@ -1272,6 +1272,21 @@ int RunSettingsTest(const fs::path& directory) {
         Expect(!app.CanAutoAdvanceSlideshow(), "slideshow does not hijack desktop when no wallpaper is active");
         app.ReceiveCommand(L"slideshow\n0\n0");
 
+        // App theme persistence and validation (0 = System, 1 = Light, 2 = Dark).
+        Expect(app.settings_.theme == AppTheme::System, "theme defaults to follow system");
+        Expect(app.ReceiveCommand(L"theme\n1") && app.settings_.theme == AppTheme::Light &&
+            Settings::Load(data).theme == AppTheme::Light,
+            "theme command persists Light selection");
+        Expect(app.ReceiveCommand(L"theme\n2") && app.settings_.theme == AppTheme::Dark &&
+            Settings::Load(data).theme == AppTheme::Dark,
+            "theme command persists Dark selection");
+        Expect(Rejected(L"theme\n3") && Rejected(L"theme\n-1") && Rejected(L"theme\n0\nextra") &&
+            app.settings_.theme == AppTheme::Dark,
+            "out-of-range theme arguments are rejected without altering theme");
+        Expect(app.ReceiveCommand(L"theme\n0") && app.settings_.theme == AppTheme::System &&
+            Settings::Load(data).theme == AppTheme::System,
+            "theme command restores System default");
+
         // Targeted covering-window WinEvent filtering and hook lifecycle (close, hide, cloak, drag-restore/resize).
         const HWND fakeTracked = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
         const HWND fakeOther = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5678));
