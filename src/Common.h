@@ -19,7 +19,7 @@ inline constexpr wchar_t MainClass[] = L"Wallpaper.Library";
 inline constexpr wchar_t WallpaperClass[] = L"Wallpaper.Wallpaper";
 // Keep the single-instance mutex name stable across releases so upgrades detect running older cores.
 inline constexpr wchar_t CoreMutexName[] = L"Local\\DynamicWallpaper.0.1";
-inline constexpr wchar_t Version[] = L"1.2.0";
+inline constexpr wchar_t Version[] = L"1.2.1";
 inline constexpr UINT MsgMedia = WM_APP + 1;
 inline constexpr UINT MsgTray = WM_APP + 2;
 inline constexpr UINT MsgWallpaperLost = WM_APP + 3;
