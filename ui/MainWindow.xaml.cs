@@ -49,7 +49,7 @@ public sealed partial class MainWindow : Window
     private Dictionary<string, bool>? standaloneAvailabilityCache;
     private bool updating, refreshing, closing, pausedByMinimize, coreDisconnected;
     private bool volumeDragActive, volumePointerDown, volumeCommitRunning, volumeCommitPending, volumeFinalCommitRequested;
-    private bool dialogOpen, compactCurrentCard, xamlRootSubscribed, themeApplied;
+    private bool dialogOpen, compactCurrentCard, xamlRootSubscribed, themeApplied, internalReorderDragging;
     private DateTimeOffset lastMinSizeCheckAt = DateTimeOffset.MinValue;
     private ScrollViewer? videosScrollViewer;
     private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
@@ -85,7 +85,7 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
         if (AppWindowTitleBar.IsCustomizationSupported())
-            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         Root.ActualThemeChanged += (_, _) => UpdateCaptionColors();
         UpdateCaptionColors();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -217,6 +217,7 @@ public sealed partial class MainWindow : Window
         if (closing) return;
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
+            internalReorderDragging = false;
             dragLeaveTimer.Stop();
             if (DropOverlay.Visibility == Visibility.Visible) DropOverlay.Visibility = Visibility.Collapsed;
             if (volumePointerDown)
@@ -289,7 +290,7 @@ public sealed partial class MainWindow : Window
 
     private async Task RefreshAsync()
     {
-        if (refreshing || closing) return;
+        if (refreshing || closing || internalReorderDragging) return;
         refreshing = true;
         try
         {
@@ -396,7 +397,8 @@ public sealed partial class MainWindow : Window
                 else if (showingCoreError) { ErrorBar.IsOpen = false; UpdateNotificationHost(); }
             }
             var (libraryChanged, preferencesChanged) = UpdateLibraryItems(next, previous);
-            if (libraryChanged || (preferencesChanged && FilterSelector.SelectedIndex is 1 or 2)) UpdateLibraryView();
+            if (libraryChanged || (preferencesChanged && (FilterSelector.SelectedIndex is 1 or 2 or 3 || SortSelector.SelectedIndex != 0)))
+                UpdateLibraryView();
             else UpdateApplyButton();
             if (SourcesChanged(lastSourcesState, next))
             {
@@ -459,11 +461,14 @@ public sealed partial class MainWindow : Window
             var item = library[index];
             var prevMuted = item.Muted;
             var prevVolume = item.Volume;
+            var prevPinned = item.Pinned;
+            var prevFavorite = item.Favorite;
             var prevMissing = item.IsMissing;
             item.SetPreferences(index < settings.Length ? settings[index] : new WallpaperPreferences());
             if (standaloneAvailabilityCache is not null && standaloneAvailabilityCache.TryGetValue(item.Path, out var available))
                 item.ApplyKnownAvailability(available);
-            if (prevMuted != item.Muted || prevVolume != item.Volume || prevMissing != item.IsMissing)
+            if (prevMuted != item.Muted || prevVolume != item.Volume ||
+                prevPinned != item.Pinned || prevFavorite != item.Favorite || prevMissing != item.IsMissing)
                 prefsChanged = true;
             item.SetActive(string.Equals(item.Path, next.Active, StringComparison.OrdinalIgnoreCase));
             var isPending = next.PendingVideo.Length > 0 &&
@@ -596,32 +601,81 @@ public sealed partial class MainWindow : Window
         foreach (var item in library)
         {
             if (!item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
-            if (filterIndex == 1 && (item.Muted || item.Volume <= 0)) continue;
-            if (filterIndex == 2 && !item.IsMissing) continue;
+            if (filterIndex == 1 && !item.Favorite) continue;
+            if (filterIndex == 2 && (item.Muted || item.Volume <= 0)) continue;
+            if (filterIndex == 3 && !item.IsMissing) continue;
             matchingVideos.Add(item);
         }
         ApplySort(matchingVideos, sortIndex);
 
+        var canReorder = CanManualReorder(query, filterIndex, sortIndex, matchingVideos.Count);
+        VideosGrid.CanDragItems = canReorder;
+        VideosGrid.CanReorderItems = canReorder;
+        VideosGrid.AllowDrop = canReorder;
+
         UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState,
-            !filtering ? "尚未导入视频" : filterIndex == 1 ? "没有开启声音的视频" : filterIndex == 2 ? "没有缺失的视频" : "没有匹配的视频");
+            !filtering ? "尚未导入视频" :
+            filterIndex == 1 ? "还没有收藏的壁纸" :
+            filterIndex == 2 ? "没有开启声音的视频" :
+            filterIndex == 3 ? "没有缺失的视频" : "没有匹配的视频");
         VideoCount.Text = !filtering ? $"{videos.Count} 个视频" : $"{videos.Count} / {library.Count} 个视频";
         UpdateWallpaperGridLayout(VideosGrid);
         UpdateApplyButton();
-        if (sortIndex is 2 or 3 || filterIndex == 2)
+        if (sortIndex is 2 or 3 || filterIndex == 3)
             _ = EnsureLibraryMetadataAsync();
+    }
+
+    internal static bool CanManualReorder(string searchQuery, int filterIndex, int sortIndex, int visibleCount) =>
+        string.IsNullOrWhiteSpace(searchQuery) && filterIndex == 0 && sortIndex == 0 && visibleCount > 1;
+
+    internal static string[] NormalizeReorderedPaths(IReadOnlyList<VideoItem> items)
+    {
+        var ordered = new string[items.Count];
+        var index = 0;
+        for (var i = 0; i < items.Count; ++i)
+            if (items[i].Pinned) ordered[index++] = items[i].Path;
+        for (var i = 0; i < items.Count; ++i)
+            if (!items[i].Pinned) ordered[index++] = items[i].Path;
+        return ordered;
     }
 
     private static void ApplySort(List<VideoItem> items, int sortIndex)
     {
-        if (items.Count <= 1 || sortIndex == 0) return;
+        if (items.Count <= 1) return;
+        if (sortIndex == 0)
+        {
+            var pinnedCount = 0;
+            var needsPinSort = false;
+            for (var i = 0; i < items.Count; ++i)
+            {
+                if (items[i].Pinned)
+                {
+                    if (i != pinnedCount) { needsPinSort = true; break; }
+                    ++pinnedCount;
+                }
+            }
+            if (needsPinSort)
+            {
+                var stable = items.Where(item => item.Pinned).Concat(items.Where(item => !item.Pinned)).ToList();
+                items.Clear();
+                items.AddRange(stable);
+            }
+            return;
+        }
         switch (sortIndex)
         {
             case 1:
-                items.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName));
+                items.Sort((a, b) =>
+                {
+                    var pinCmp = b.Pinned.CompareTo(a.Pinned);
+                    return pinCmp != 0 ? pinCmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                });
                 break;
             case 2:
                 items.Sort((a, b) =>
                 {
+                    var pinCmp = b.Pinned.CompareTo(a.Pinned);
+                    if (pinCmp != 0) return pinCmp;
                     var cmp = Nullable.Compare(b.FileSizeBytes, a.FileSizeBytes);
                     return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
                 });
@@ -629,10 +683,41 @@ public sealed partial class MainWindow : Window
             case 3:
                 items.Sort((a, b) =>
                 {
+                    var pinCmp = b.Pinned.CompareTo(a.Pinned);
+                    if (pinCmp != 0) return pinCmp;
                     var cmp = Nullable.Compare(b.LastWriteTimeUtc, a.LastWriteTimeUtc);
                     return cmp != 0 ? cmp : StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
                 });
                 break;
+        }
+    }
+
+    private void VideosGrid_DragItemsStarting(object sender, DragItemsStartingEventArgs args)
+    {
+        if (closing || !VideosGrid.CanReorderItems)
+        {
+            args.Cancel = true;
+            return;
+        }
+        internalReorderDragging = true;
+        dragLeaveTimer.Stop();
+        if (DropOverlay.Visibility == Visibility.Visible) DropOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async void VideosGrid_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        internalReorderDragging = false;
+        if (closing || videos.Count <= 1 || !VideosGrid.CanReorderItems) return;
+        var reordered = NormalizeReorderedPaths(videos);
+        var rawChanged = videos.Count != reordered.Length ||
+            Enumerable.Range(0, videos.Count).Any(i => !string.Equals(videos[i].Path, reordered[i], StringComparison.OrdinalIgnoreCase));
+        if (!SameStringArray(reordered, state.Videos))
+        {
+            await SendAsync("reorder", reordered);
+        }
+        else if (rawChanged)
+        {
+            UpdateLibraryView();
         }
     }
 
@@ -664,7 +749,7 @@ public sealed partial class MainWindow : Window
             if (closing || probed.Count == 0) return;
             foreach (var (item, exists, size, modified) in probed)
                 item.ApplyFileMetadata(exists, size, modified);
-            if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 2)
+            if ((SortSelector?.SelectedIndex ?? 0) is 2 or 3 || (FilterSelector?.SelectedIndex ?? 0) == 3)
                 UpdateLibraryView();
             UpdateRepairPathsButton();
         }
@@ -1319,7 +1404,7 @@ public sealed partial class MainWindow : Window
         var summary = entry.IsAvailable && !string.IsNullOrWhiteSpace(entry.Detail)
             ? $"（{entry.Detail}）"
             : "";
-        return $"确定要从壁纸来源中移除该文件夹{summary}吗？\n\n{entry.Path}\n\n移除后会清除该文件夹内壁纸的适配、声音和倍速设置，不会删除磁盘上的原文件。";
+        return $"确定要从壁纸来源中移除该文件夹{summary}吗？\n\n{entry.Path}\n\n移除后会清除该文件夹内壁纸的置顶、收藏、适配、声音和倍速设置，不会删除磁盘上的原文件。";
     }
 
     private async Task ConfirmAndRemoveFolderAsync(SourceEntry entry)
@@ -1363,7 +1448,7 @@ public sealed partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs args)
     {
-        if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (internalReorderDragging || !args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         dragLeaveTimer.Stop();
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = "导入壁纸或文件夹";
@@ -1374,7 +1459,7 @@ public sealed partial class MainWindow : Window
 
     private void Window_DragLeave(object sender, DragEventArgs args)
     {
-        if (DropOverlay.Visibility != Visibility.Visible) return;
+        if (internalReorderDragging || DropOverlay.Visibility != Visibility.Visible) return;
         var pos = args.GetPosition(Root);
         if (pos.X <= 2 || pos.Y <= 2 || pos.X >= Root.ActualWidth - 2 || pos.Y >= Root.ActualHeight - 2)
         {
@@ -1390,6 +1475,7 @@ public sealed partial class MainWindow : Window
 
     private async void Window_Drop(object sender, DragEventArgs args)
     {
+        if (internalReorderDragging) return;
         dragLeaveTimer.Stop();
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
@@ -1557,6 +1643,8 @@ public sealed partial class MainWindow : Window
         var savedMuted = item.Muted;
         var savedVolume = item.Volume;
         var savedSpeed = item.Speed;
+        var savedPinned = item.Pinned;
+        var savedFavorite = item.Favorite;
         var wasActive = string.Equals(state.Active, savedPath, StringComparison.OrdinalIgnoreCase);
         await SendAsync("remove", savedPath);
         if (closing) return;
@@ -1564,10 +1652,10 @@ public sealed partial class MainWindow : Window
         var title = wasActive ? $"已移除当前壁纸「{item.Name}」" : $"已从壁纸库移除「{item.Name}」";
         ShowImportMessage(title, "不会删除原文件。", InfoBarSeverity.Informational,
             autoClose: true, seconds: 8, actionText: "撤销",
-            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, savedSpeed, wasActive, wasExcluded));
+            action: () => _ = UndoRemoveAsync(savedPath, savedFit, savedMuted, savedVolume, savedSpeed, savedPinned, savedFavorite, wasActive, wasExcluded));
     }
 
-    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, int speed, bool wasActive, bool wasExcluded)
+    private async Task UndoRemoveAsync(string path, int fit, bool muted, int volume, int speed, bool pinned, bool favorite, bool wasActive, bool wasExcluded)
     {
         try
         {
@@ -1581,6 +1669,10 @@ public sealed partial class MainWindow : Window
                 ApplyState(await core.SendAsync("video-audio", path, muted ? "1" : "0", volume.ToString()));
             if (speed != 100)
                 ApplyState(await core.SendAsync("video-speed", path, speed.ToString()));
+            if (pinned)
+                ApplyState(await core.SendAsync("video-pin", path, "1"));
+            if (favorite)
+                ApplyState(await core.SendAsync("video-favorite", path, "1"));
             if (wasActive)
             {
                 if (!string.Equals(DisplayedWallpaperPath, path, StringComparison.OrdinalIgnoreCase))

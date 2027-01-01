@@ -18,6 +18,8 @@ public sealed class VideoItem : INotifyPropertyChanged
     public bool Muted { get; private set; } = true;
     public int Volume { get; private set; } = 100;
     public int Speed { get; private set; } = 100;
+    public bool Pinned { get; private set; }
+    public bool Favorite { get; private set; }
     public bool IsMissing { get; private set; }
     public long? FileSizeBytes { get; private set; }
     public DateTime? LastWriteTimeUtc { get; private set; }
@@ -25,13 +27,19 @@ public sealed class VideoItem : INotifyPropertyChanged
     internal void SetPreferences(WallpaperPreferences preferences)
     {
         var changed = Fit != preferences.Fit || Muted != preferences.Muted ||
-            Volume != preferences.Volume || Speed != preferences.Speed;
+            Volume != preferences.Volume || Speed != preferences.Speed ||
+            Pinned != preferences.Pinned || Favorite != preferences.Favorite;
         Fit = preferences.Fit;
         Muted = preferences.Muted;
         Volume = preferences.Volume;
         Speed = preferences.Speed;
+        Pinned = preferences.Pinned;
+        Favorite = preferences.Favorite;
         if (!changed) return;
-        RefreshDetails();
+        Changed(nameof(Pinned));
+        Changed(nameof(PinnedVisibility));
+        Changed(nameof(Favorite));
+        Changed(nameof(FavoriteVisibility));
         Changed(nameof(AudioIndicatorVisibility));
         Changed(nameof(AudioIndicatorText));
         Changed(nameof(AudioIndicatorTextVisibility));
@@ -44,39 +52,31 @@ public sealed class VideoItem : INotifyPropertyChanged
         {
             FileSizeBytes = sizeBytes;
             LastWriteTimeUtc = lastWriteUtc;
-            var ext = System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();
-            baseDetails = $"{ext} · {FormatFileSize((ulong)Math.Max(0L, sizeBytes))}";
         }
         else
         {
             FileSizeBytes = null;
             LastWriteTimeUtc = null;
         }
-        if (prevMissing != IsMissing || exists) RefreshDetails();
+        if (prevMissing != IsMissing) Changed(nameof(MissingBadgeVisibility));
     }
     internal void ApplyKnownAvailability(bool available)
     {
-        if (available && IsMissing)
-        {
-            IsMissing = false;
-            RefreshDetails();
-        }
-        else if (!available && !IsMissing)
-        {
-            IsMissing = true;
-            RefreshDetails();
-        }
+        var nextMissing = !available;
+        if (IsMissing == nextMissing) return;
+        IsMissing = nextMissing;
+        Changed(nameof(MissingBadgeVisibility));
     }
     private ImageSource? thumbnail;
     public ImageSource? Thumbnail { get => thumbnail; private set { thumbnail = value; Changed(nameof(Thumbnail)); } }
-    private string baseDetails;
-    private string details;
-    public string Details { get => details; private set { details = value; Changed(nameof(Details)); } }
     private bool active, pending, queued;
     private readonly ThumbnailLoadRequest thumbnailRequest;
     public Visibility ActiveVisibility => active ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => active || pending ? Visibility.Visible : Visibility.Collapsed;
     public string BadgeText => pending ? (queued ? "等待应用" : "正在应用") : active ? "正在使用" : "";
+    public Visibility MissingBadgeVisibility => IsMissing ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility PinnedVisibility => Pinned ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FavoriteVisibility => Favorite ? Visibility.Visible : Visibility.Collapsed;
     public Visibility AudioIndicatorVisibility => !Muted && Volume > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string AudioIndicatorText => Volume < 100 ? $"{Volume}%" : "";
     public Visibility AudioIndicatorTextVisibility => !Muted && Volume is > 0 and < 100 ? Visibility.Visible : Visibility.Collapsed;
@@ -86,8 +86,6 @@ public sealed class VideoItem : INotifyPropertyChanged
     {
         Path = path;
         FileName = System.IO.Path.GetFileName(path);
-        baseDetails = System.IO.Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
-        details = baseDetails;
         thumbnailRequest = new(LoadThumbnailCoreAsync);
     }
     public static string FormatFileSize(ulong bytes) => bytes switch
@@ -103,17 +101,6 @@ public sealed class VideoItem : INotifyPropertyChanged
         var whole = clamped / 100;
         var frac = clamped % 100;
         return frac % 10 == 0 ? $"{whole}.{frac / 10}×" : $"{whole}.{frac:00}×";
-    }
-    private void RefreshDetails()
-    {
-        if (IsMissing)
-        {
-            Details = "找不到原文件，可重新定位";
-            return;
-        }
-        var fitLabel = Fit switch { 1 => " · 适应", 2 => " · 拉伸", _ => "" };
-        var speedLabel = Speed != 100 ? $" · {FormatSpeed(Speed)}" : "";
-        Details = baseDetails + fitLabel + speedLabel;
     }
     public void SetActive(bool value)
     {
@@ -145,25 +132,25 @@ public sealed class VideoItem : INotifyPropertyChanged
     {
         try
         {
-            var (computed, sizeBytes, lastWriteUtc, stream) = await Task.Run(async () =>
+            var (sizeBytes, lastWriteUtc, stream) = await Task.Run(async () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var info = new FileInfo(Path);
                 var length = Math.Max(0L, info.Length);
                 var modified = info.LastWriteTimeUtc;
-                var detailsText = $"{System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant()} · {FormatFileSize((ulong)length)}";
                 var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(cancellationToken);
                 var thumb = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 480, ThumbnailOptions.ResizeThumbnail)
                     .AsTask(cancellationToken);
-                return (detailsText, length, modified, thumb);
+                return (length, modified, thumb);
             }, cancellationToken);
             using var ownedStream = stream;
             cancellationToken.ThrowIfCancellationRequested();
+            var prevMissing = IsMissing;
             IsMissing = false;
             FileSizeBytes = sizeBytes;
             LastWriteTimeUtc = lastWriteUtc;
-            baseDetails = computed;
-            if (ownedStream is null) { RefreshDetails(); return false; }
+            if (prevMissing) Changed(nameof(MissingBadgeVisibility));
+            if (ownedStream is null) return false;
             var image = new BitmapImage();
             if (ownedStream.OriginalHeight > ownedStream.OriginalWidth)
             {
@@ -177,7 +164,6 @@ public sealed class VideoItem : INotifyPropertyChanged
             }
             await image.SetSourceAsync(ownedStream).AsTask(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            RefreshDetails();
             Thumbnail = image;
             return true;
         }
@@ -186,9 +172,12 @@ public sealed class VideoItem : INotifyPropertyChanged
         {
             if (!cancellationToken.IsCancellationRequested)
             {
-                IsMissing = error is FileNotFoundException or DirectoryNotFoundException;
-                baseDetails = "缩略图暂不可用";
-                RefreshDetails();
+                var nextMissing = error is FileNotFoundException or DirectoryNotFoundException;
+                if (IsMissing != nextMissing)
+                {
+                    IsMissing = nextMissing;
+                    Changed(nameof(MissingBadgeVisibility));
+                }
             }
             return false;
         }

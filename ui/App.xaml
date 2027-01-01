@@ -8,6 +8,11 @@
                 <controls:XamlControlsResources />
                 <ResourceDictionary Source="ms-appx:///WallpaperMenu.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
+            <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
+            <Thickness x:Key="NavigationViewPaneContentGridMargin">-1,6,-1,0</Thickness>
+            <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+            <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
         </ResourceDictionary>
     </Application.Resources>
 </Application>
