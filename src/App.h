@@ -94,6 +94,7 @@ private:
     bool ReceiveCommand(const std::wstring& text);
     bool Relocate(const fs::path& oldPath, const fs::path& newPath);
     bool RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& paths, bool batch);
+    void ReorderWallpapers(const std::vector<fs::path>& order);
     void SetWallpaperPreferences(const fs::path& path, WallpaperPreferences preferences);
     void ReloadAudioMode();
     void AddTray();

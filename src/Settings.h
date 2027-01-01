@@ -17,6 +17,8 @@ struct WallpaperPreferences {
     int volume{100};
     FitMode fit{FitMode::Fill};
     int speed{DefaultPlaybackSpeed};
+    bool pinned{};
+    bool favorite{};
     bool AudioEnabled() const { return !mute && volume > 0; }
 };
 struct WallpaperOptions {
@@ -40,6 +42,7 @@ struct Settings {
     std::vector<fs::path> videos;
     std::vector<fs::path> folders;
     std::vector<fs::path> excluded;
+    std::vector<fs::path> customOrder;
     fs::path active;
     // Retained only as migration defaults for settings from older versions.
     bool mute{true};
@@ -60,6 +63,8 @@ struct Settings {
     bool HasPreferences(const fs::path& path) const;
     void SetPreferences(const fs::path& path, WallpaperPreferences preferences, bool requireInVideos = true);
     void ForgetPreferences(const fs::path& path);
+    void ReplaceCustomOrderPath(const fs::path& oldPath, const fs::path& newPath);
+    void ForgetCustomOrder(const fs::path& path);
     FileIdentity IdentityFor(const fs::path& path, bool directory) const;
     bool SetIdentity(const fs::path& path, bool directory, const FileIdentity& identity);
     bool ForgetIdentity(const fs::path& path, bool directory);

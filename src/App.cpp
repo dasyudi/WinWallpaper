@@ -351,6 +351,29 @@ void App::BuildLibraryIndex(const Settings& settings, std::vector<fs::path>& res
         }
         statuses.push_back(std::move(status));
     }
+    if (resolved.size() > 1) {
+        struct RankedEntry {
+            fs::path path;
+            bool pinned{};
+            size_t rank{SIZE_MAX};
+        };
+        std::vector<RankedEntry> ranked;
+        ranked.reserve(resolved.size());
+        for (auto& path : resolved) {
+            size_t rank = SIZE_MAX;
+            for (size_t i = 0; i < settings.customOrder.size(); ++i) {
+                if (SameVideoPath(settings.customOrder[i], path)) { rank = i; break; }
+            }
+            const bool pinned = settings.PreferencesFor(path).pinned;
+            ranked.push_back({std::move(path), pinned, rank});
+        }
+        std::stable_sort(ranked.begin(), ranked.end(), [](const RankedEntry& a, const RankedEntry& b) {
+            if (a.pinned != b.pinned) return a.pinned;
+            return a.rank < b.rank;
+        });
+        resolved.clear();
+        for (auto& entry : ranked) resolved.push_back(std::move(entry.path));
+    }
 }
 void App::RebuildLibrary() {
     BuildLibraryIndex(settings_, resolvedVideos_, folderStatuses_, standaloneAvailable_, libraryTruncated_);
@@ -434,6 +457,13 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
             if (!contains(updatedExcluded, rebased)) updatedExcluded.push_back(rebased);
         }
         next.excluded = std::move(updatedExcluded);
+        std::vector<fs::path> updatedOrder;
+        updatedOrder.reserve(next.customOrder.size());
+        for (const auto& entry : next.customOrder) {
+            const auto rebased = IsPathUnderFolder(entry, oldFolder) ? RebasePathUnderFolder(entry, oldFolder, newFolder) : entry;
+            if (!contains(updatedOrder, rebased)) updatedOrder.push_back(rebased);
+        }
+        next.customOrder = std::move(updatedOrder);
         std::vector<WallpaperOptions> updatedOptions;
         updatedOptions.reserve(next.wallpaperOptions.size());
         for (const auto& opt : next.wallpaperOptions) {
@@ -486,6 +516,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
         if (isUnderAnyFolder(resolved)) {
             std::erase_if(next.excluded, [&](const fs::path& entry) { return SameVideoPath(entry, resolved); });
             transferPreferences(file, resolved);
+            next.ReplaceCustomOrderPath(file, resolved);
             next.RenameIdentity(file, resolved, false);
             migrateRuntimePath(file, resolved);
         } else if (contains(updatedVideos, resolved) ||
@@ -493,11 +524,13 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
                 return !SameVideoPath(existing, file) && SameVideoPath(existing, resolved);
             })) {
             next.ForgetPreferences(file);
+            next.ReplaceCustomOrderPath(file, resolved);
             next.ForgetIdentity(file, false);
             migrateRuntimePath(file, resolved);
         } else {
             updatedVideos.push_back(resolved);
             transferPreferences(file, resolved);
+            next.ReplaceCustomOrderPath(file, resolved);
             next.RenameIdentity(file, resolved, false);
             migrateRuntimePath(file, resolved);
         }
@@ -514,6 +547,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
     collectTracked(nextPending);
     for (const auto& opt : next.wallpaperOptions) collectTracked(opt.path);
     for (const auto& entry : next.excluded) collectTracked(entry);
+    for (const auto& entry : next.customOrder) collectTracked(entry);
     for (const auto& oldPath : folderTracked) {
         if (IsFile(oldPath)) continue;
         const auto id = next.IdentityFor(oldPath, false);
@@ -525,6 +559,7 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
         if (!isUnderAnyFolder(resolved)) continue;
         changed = true;
         transferPreferences(oldPath, resolved);
+        next.ReplaceCustomOrderPath(oldPath, resolved);
         const auto excludedIt = std::find_if(next.excluded.begin(), next.excluded.end(),
             [&](const fs::path& entry) { return SameVideoPath(entry, oldPath); });
         if (excludedIt != next.excluded.end()) {
@@ -562,6 +597,11 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
         return !isUnderAnyFolder(entry) || !IsFile(entry);
     });
     if (removedExcluded > 0) changed = true;
+    const auto removedOrder = std::erase_if(next.customOrder, [&](const fs::path& entry) {
+        if (contains(next.videos, entry) || inResolved(entry)) return false;
+        return !isUnderUnavailableFolder(entry);
+    });
+    if (removedOrder > 0) changed = true;
 
     const bool activeMissing = !next.active.empty() && !inResolved(next.active);
     const bool pendingMissing = !nextPending.empty() && !inResolved(nextPending);
@@ -585,13 +625,14 @@ App::LibraryScanResult App::ComputeReconcile(Settings next, fs::path nextPending
     if (!pendingMissing) captureIdIfMissing(nextPending, false);
     for (const auto& opt : next.wallpaperOptions) captureIdIfMissing(opt.path, false);
     for (const auto& entry : next.excluded) captureIdIfMissing(entry, false);
+    for (const auto& entry : next.customOrder) captureIdIfMissing(entry, false);
 
     const auto removedIds = std::erase_if(next.fileIds, [&](const FileIdentityEntry& entry) {
         if (!entry.identity.valid) return true;
         if (entry.directory) return !contains(next.folders, entry.path);
         if (!next.active.empty() && SameVideoPath(next.active, entry.path)) return false;
         if (!pendingMissing && !nextPending.empty() && SameVideoPath(nextPending, entry.path)) return false;
-        if (contains(next.videos, entry.path) || contains(next.excluded, entry.path)) return false;
+        if (contains(next.videos, entry.path) || contains(next.excluded, entry.path) || contains(next.customOrder, entry.path)) return false;
         return !next.HasPreferences(entry.path);
     });
     if (removedIds > 0) changed = true;
@@ -823,6 +864,14 @@ void App::RelocateFolder(const fs::path& oldFolder, const fs::path& newFolder) {
     }
     next.excluded = std::move(updatedExcluded);
 
+    std::vector<fs::path> updatedOrder;
+    updatedOrder.reserve(next.customOrder.size());
+    for (const auto& entry : next.customOrder) {
+        const auto rebased = IsPathUnderFolder(entry, original) ? RebasePathUnderFolder(entry, original, replacement) : entry;
+        if (!contains(updatedOrder, rebased)) updatedOrder.push_back(rebased);
+    }
+    next.customOrder = std::move(updatedOrder);
+
     std::vector<WallpaperOptions> updatedOptions;
     updatedOptions.reserve(next.wallpaperOptions.size());
     for (const auto& opt : next.wallpaperOptions) {
@@ -901,9 +950,13 @@ void App::RemoveFolder(const fs::path& folder) {
     for (const auto& entry : previous) {
         if (!InLibrary(entry)) {
             next.ForgetPreferences(entry);
+            next.ForgetCustomOrder(entry);
             next.ForgetIdentity(entry, false);
         }
     }
+    std::erase_if(next.customOrder, [&](const fs::path& entry) {
+        return IsPathUnderFolder(entry, normalized) && !InLibrary(entry);
+    });
     try {
         next.Save(dataDirectory_);
     } catch (...) {

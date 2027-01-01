@@ -88,6 +88,8 @@ void App::PublishStatus() {
         body.append(",\"Volume\":"); body.append(std::to_string(std::clamp(item.volume, 0, 100)));
         body.append(",\"Fit\":"); body.append(std::to_string(static_cast<int>(item.fit)));
         body.append(",\"Speed\":"); body.append(std::to_string(std::clamp(item.speed, MinPlaybackSpeed, MaxPlaybackSpeed)));
+        body.append(",\"Pinned\":"); body.append(item.pinned ? "true" : "false");
+        body.append(",\"Favorite\":"); body.append(item.favorite ? "true" : "false");
         body.push_back('}');
     }
     body.append("],\"Folders\":[");
@@ -202,6 +204,7 @@ bool App::ReceiveCommand(const std::wstring& text) {
             next.ForgetIdentity(path, false);
         }
         next.ForgetPreferences(path);
+        next.ForgetCustomOrder(path);
         next.Save(dataDirectory_);
         settings_ = std::move(next);
         RebuildLibrary();
@@ -235,6 +238,13 @@ bool App::ReceiveCommand(const std::wstring& text) {
         accepted = RelocateWallpapers(paths, true);
         break;
     }
+    case CommandKind::Reorder: {
+        std::vector<fs::path> order;
+        order.reserve(command.arguments.size());
+        for (const auto& path : command.arguments) order.emplace_back(path);
+        ReorderWallpapers(order);
+        break;
+    }
     case CommandKind::Pause:
     case CommandKind::Resume:
         policy_.manual = command.kind == CommandKind::Pause;
@@ -257,7 +267,9 @@ bool App::ReceiveCommand(const std::wstring& text) {
     case CommandKind::VideoVolume:
     case CommandKind::VideoAudio:
     case CommandKind::VideoFit:
-    case CommandKind::VideoSpeed: {
+    case CommandKind::VideoSpeed:
+    case CommandKind::VideoPin:
+    case CommandKind::VideoFavorite: {
         const auto path = NormalizeWallpaperPath(argument());
         auto preferences = settings_.PreferencesFor(path);
         if (command.kind == CommandKind::VideoMute) {
@@ -269,6 +281,10 @@ bool App::ReceiveCommand(const std::wstring& text) {
             preferences.volume = std::stoi(command.arguments[2]);
         } else if (command.kind == CommandKind::VideoSpeed) {
             preferences.speed = std::stoi(command.arguments[1]);
+        } else if (command.kind == CommandKind::VideoPin) {
+            preferences.pinned = command.arguments[1] == L"1";
+        } else if (command.kind == CommandKind::VideoFavorite) {
+            preferences.favorite = command.arguments[1] == L"1";
         } else {
             preferences.fit = static_cast<FitMode>(command.arguments[1][0] - L'0');
         }
@@ -331,8 +347,12 @@ void App::SetWallpaperPreferences(const fs::path& path, WallpaperPreferences pre
     // Persist before mutating the live player so save failures never alter playback state.
     next.Save(dataDirectory_);
     settings_ = std::move(next);
-    ++libraryMutationSeq_;
-    statusDirty_ = true;
+    if (preferences.pinned != previous.pinned) {
+        RebuildLibrary();
+    } else {
+        ++libraryMutationSeq_;
+        statusDirty_ = true;
+    }
 
     Player* target = nullptr;
     if (SameVideoPath(PlaybackPath(), normalized)) target = player_.get();
@@ -418,6 +438,7 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
             }
         }
         next.ForgetPreferences(original);
+        next.ReplaceCustomOrderPath(original, replacement);
         next.ForgetIdentity(original, false);
         if (const auto id = ReadFileIdentity(replacement, false); id.valid)
             next.SetIdentity(replacement, false, id);
@@ -438,5 +459,43 @@ bool App::RelocateWallpapers(const std::vector<std::pair<fs::path, fs::path>>& p
     if (reapply.empty()) return true;
     const bool applied = Apply(reapply);
     return applied || batch;
+}
+void App::ReorderWallpapers(const std::vector<fs::path>& order) {
+    if (order.empty() || order.size() > MaxVideos)
+        throw Failure(L"排序列表数量无效", E_INVALIDARG);
+    std::vector<fs::path> normalizedOrder;
+    normalizedOrder.reserve(order.size());
+    for (const auto& rawPath : order) {
+        const auto normalized = NormalizeWallpaperPath(rawPath);
+        if (!InLibrary(normalized))
+            throw Failure(L"排序列表包含不在壁纸库中的壁纸", E_INVALIDARG);
+        if (std::any_of(normalizedOrder.begin(), normalizedOrder.end(),
+            [&](const fs::path& existing) { return SameVideoPath(existing, normalized); }))
+            throw Failure(L"排序列表包含重复壁纸", E_INVALIDARG);
+        normalizedOrder.push_back(normalized);
+    }
+    auto next = settings_;
+    const auto isUnderUnavailableFolder = [&](const fs::path& path) {
+        return std::any_of(folderStatuses_.begin(), folderStatuses_.end(), [&](const FolderSourceStatus& status) {
+            return !status.available && IsPathUnderFolder(path, status.path);
+        });
+    };
+    for (const auto& existing : settings_.customOrder) {
+        if (normalizedOrder.size() >= MaxVideos) break;
+        if (!isUnderUnavailableFolder(existing)) continue;
+        if (std::none_of(normalizedOrder.begin(), normalizedOrder.end(),
+            [&](const fs::path& entry) { return SameVideoPath(entry, existing); }))
+            normalizedOrder.push_back(existing);
+    }
+    next.customOrder = std::move(normalizedOrder);
+    for (const auto& path : next.customOrder) {
+        if (!next.IdentityFor(path, false).valid && IsFile(path)) {
+            if (const auto id = ReadFileIdentity(path, false); id.valid)
+                next.SetIdentity(path, false, id);
+        }
+    }
+    next.Save(dataDirectory_);
+    settings_ = std::move(next);
+    RebuildLibrary();
 }
 }

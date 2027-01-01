@@ -1287,6 +1287,110 @@ int RunSettingsTest(const fs::path& directory) {
             Settings::Load(data).theme == AppTheme::System,
             "theme command restores System default");
 
+        // Pin, favorite, manual custom order persistence, sequential slideshow order, and rename/relocate preservation.
+        {
+            const auto orderDir = data / L"order-folder";
+            fs::create_directories(orderDir);
+            const auto ordA = data / L"ord-a.mp4";
+            const auto ordB = data / L"ord-b.mp4";
+            const auto ordC = orderDir / L"ord-c.mp4";
+            const auto ordD = orderDir / L"ord-d.mp4";
+            { std::ofstream f(ordA, std::ios::binary); }
+            { std::ofstream f(ordB, std::ios::binary); }
+            { std::ofstream f(ordC, std::ios::binary); }
+            { std::ofstream f(ordD, std::ios::binary); }
+            app.settings_.folders = {orderDir};
+            app.settings_.excluded.clear();
+            app.settings_.customOrder.clear();
+            app.settings_.videos = {ordA, ordB};
+            app.settings_.active = ordA;
+            app.pendingVideo_.clear();
+            app.Save();
+            app.RebuildLibrary();
+
+            Expect(app.ReceiveCommand(L"video-favorite\n" + ordB.wstring() + L"\n1") &&
+                app.settings_.PreferencesFor(ordB).favorite &&
+                !app.settings_.PreferencesFor(ordB).pinned &&
+                Settings::Load(data).PreferencesFor(ordB).favorite &&
+                !Settings::Load(data).PreferencesFor(ordA).favorite,
+                "video-favorite persists independently without pinning");
+            Expect(Rejected(L"video-favorite\n" + ordB.wstring() + L"\n2") &&
+                Rejected(L"video-pin\n" + ordB.wstring() + L"\n2") &&
+                Rejected(L"video-pin\n" + (data / L"outside.mp4").wstring() + L"\n1"),
+                "invalid video-pin and video-favorite commands are rejected");
+
+            Expect(app.ReceiveCommand(L"reorder\n" + ordC.wstring() + L"\n" + ordA.wstring() + L"\n" + ordD.wstring() + L"\n" + ordB.wstring()),
+                "reorder command accepts a valid mixed standalone and folder library order");
+            Expect(app.resolvedVideos_.size() == 4 &&
+                SameVideoPath(app.resolvedVideos_[0], ordC) &&
+                SameVideoPath(app.resolvedVideos_[1], ordA) &&
+                SameVideoPath(app.resolvedVideos_[2], ordD) &&
+                SameVideoPath(app.resolvedVideos_[3], ordB),
+                "manual reorder updates resolved library order immediately");
+            Expect(Settings::Load(data).customOrder.size() == 4 &&
+                SameVideoPath(Settings::Load(data).customOrder[0], ordC) &&
+                SameVideoPath(Settings::Load(data).customOrder[3], ordB),
+                "manual custom order persists across settings reload");
+            Expect(Rejected(L"reorder\n" + ordA.wstring() + L"\n" + ordA.wstring()) &&
+                Rejected(L"reorder\n" + (data / L"not-in-library.mp4").wstring()),
+                "reorder rejects duplicate or unknown paths");
+
+            // Pinning moves an item ahead of unpinned items while preserving manual order within each group.
+            Expect(app.ReceiveCommand(L"video-pin\n" + ordB.wstring() + L"\n1") &&
+                app.settings_.PreferencesFor(ordB).pinned &&
+                Settings::Load(data).PreferencesFor(ordB).pinned &&
+                SameVideoPath(app.resolvedVideos_[0], ordB) &&
+                SameVideoPath(app.resolvedVideos_[1], ordC) &&
+                SameVideoPath(app.resolvedVideos_[2], ordA) &&
+                SameVideoPath(app.resolvedVideos_[3], ordD),
+                "pinning moves a wallpaper to the front while preserving manual order of unpinned items");
+            Expect(app.ReceiveCommand(L"video-pin\n" + ordD.wstring() + L"\n1") &&
+                SameVideoPath(app.resolvedVideos_[0], ordD) &&
+                SameVideoPath(app.resolvedVideos_[1], ordB) &&
+                SameVideoPath(app.resolvedVideos_[2], ordC) &&
+                SameVideoPath(app.resolvedVideos_[3], ordA),
+                "multiple pinned wallpapers keep their relative custom order");
+
+            // Sequential slideshow follows the pinned-first manual order.
+            app.settings_.slideshowMode = SlideshowMode::Sequential;
+            app.settings_.active = ordD;
+            Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), ordB),
+                "sequential slideshow advances from first pinned to second pinned wallpaper");
+            app.settings_.active = ordB;
+            Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), ordC),
+                "sequential slideshow advances from pinned group into manual-ordered unpinned group");
+            app.settings_.active = ordA;
+            Expect(SameVideoPath(app.PickNextSlideshowWallpaper(false), ordD),
+                "sequential slideshow wraps back to the first pinned wallpaper");
+
+            // NTFS File ID rename preserves custom order slot, pinned, and favorite flags.
+            const auto ordCRenamed = orderDir / L"ord-c-renamed.mp4";
+            fs::rename(ordC, ordCRenamed);
+            app.ReceiveCommand(L"rescan");
+            Expect(app.resolvedVideos_.size() == 4 &&
+                SameVideoPath(app.resolvedVideos_[2], ordCRenamed) &&
+                SameVideoPath(app.resolvedVideos_[3], ordA),
+                "renaming a folder wallpaper preserves its manual order position via NTFS File ID");
+
+            // Unpinning returns a wallpaper to its manual order slot.
+            Expect(app.ReceiveCommand(L"video-pin\n" + ordB.wstring() + L"\n0") &&
+                SameVideoPath(app.resolvedVideos_[0], ordD) &&
+                SameVideoPath(app.resolvedVideos_[1], ordCRenamed) &&
+                SameVideoPath(app.resolvedVideos_[2], ordA) &&
+                SameVideoPath(app.resolvedVideos_[3], ordB),
+                "unpinning restores a wallpaper to its persisted manual order position");
+
+            // Removing cleans customOrder entry cleanly.
+            app.ReceiveCommand(L"remove\n" + ordB.wstring());
+            Expect(std::none_of(app.settings_.customOrder.begin(), app.settings_.customOrder.end(),
+                [&](const fs::path& p) { return SameVideoPath(p, ordB); }),
+                "removing a wallpaper cleans its customOrder entry");
+            app.ReceiveCommand(L"remove-folder\n" + orderDir.wstring());
+            Expect(std::none_of(app.settings_.customOrder.begin(), app.settings_.customOrder.end(),
+                [&](const fs::path& p) { return IsPathUnderFolder(p, orderDir); }),
+                "removing a folder cleans its customOrder entries");
+        }
+
         // Targeted covering-window WinEvent filtering and hook lifecycle (close, hide, cloak, drag-restore/resize).
         const HWND fakeTracked = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1234));
         const HWND fakeOther = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5678));

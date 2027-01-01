@@ -441,6 +441,8 @@ Settings Settings::Load(const fs::path& directory) {
                 if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
                 int itemSpeed = DefaultPlaybackSpeed;
                 if (ParseIniSpeed(ReadIni(entries, section, L"speed"), itemSpeed)) preferences.speed = itemSpeed;
+                preferences.pinned = ReadIni(entries, section, L"pinned") == L"1";
+                preferences.favorite = ReadIni(entries, section, L"favorite") == L"1";
                 value.wallpaperOptions.push_back({normalized, preferences});
             }
         } catch (const Failure&) { /* Ignore invalid entries without losing the remaining library. */ }
@@ -477,10 +479,22 @@ Settings Settings::Load(const fs::path& directory) {
             if (mode.size() == 1 && mode[0] >= L'0' && mode[0] <= L'2') preferences.fit = static_cast<FitMode>(mode[0] - L'0');
             int itemSpeed = DefaultPlaybackSpeed;
             if (ParseIniSpeed(ReadIni(entries, section, L"speed"), itemSpeed)) preferences.speed = itemSpeed;
+            preferences.pinned = ReadIni(entries, section, L"pinned") == L"1";
+            preferences.favorite = ReadIni(entries, section, L"favorite") == L"1";
             const auto existing = std::find_if(value.wallpaperOptions.begin(), value.wallpaperOptions.end(),
                 [&](const WallpaperOptions& option) { return SameVideoPath(option.path, normalized); });
             if (existing == value.wallpaperOptions.end()) value.wallpaperOptions.push_back({normalized, preferences});
             else existing->preferences = preferences;
+        } catch (const Failure&) {}
+    }
+    const UINT orderCount = std::min(ReadIniUint(entries, L"customorder", L"count"), static_cast<UINT>(MaxVideos));
+    value.customOrder.reserve(orderCount);
+    for (UINT i = 0; i < orderCount; ++i) {
+        try {
+            const auto normalized = NormalizeWallpaperPath(ReadIni(entries, L"customorder", std::to_wstring(i)));
+            if (std::none_of(value.customOrder.begin(), value.customOrder.end(),
+                [&](const fs::path& entry) { return SameVideoPath(entry, normalized); }))
+                value.customOrder.push_back(normalized);
         } catch (const Failure&) {}
     }
     const UINT fileIdCount = std::min(ReadIniUint(entries, L"fileids", L"count"), static_cast<UINT>(MaxFileIds));
@@ -544,7 +558,9 @@ void Settings::Save(const fs::path& directory) const {
         output << L"[Wallpaper" << i << L"]\r\nMute=" << (preferences.mute ? 1 : 0)
             << L"\r\nVolume=" << std::clamp(preferences.volume, 0, 100)
             << L"\r\nFit=" << static_cast<int>(preferences.fit)
-            << L"\r\nSpeed=" << std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed) << L"\r\n";
+            << L"\r\nSpeed=" << std::clamp(preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed)
+            << L"\r\nPinned=" << (preferences.pinned ? 1 : 0)
+            << L"\r\nFavorite=" << (preferences.favorite ? 1 : 0) << L"\r\n";
     }
     output << L"[Folders]\r\nCount=" << folders.size() << L"\r\n";
     for (size_t i = 0; i < folders.size(); ++i)
@@ -567,8 +583,14 @@ void Settings::Save(const fs::path& directory) const {
             << L"\r\nMute=" << (option.preferences.mute ? 1 : 0)
             << L"\r\nVolume=" << std::clamp(option.preferences.volume, 0, 100)
             << L"\r\nFit=" << static_cast<int>(option.preferences.fit)
-            << L"\r\nSpeed=" << std::clamp(option.preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed) << L"\r\n";
+            << L"\r\nSpeed=" << std::clamp(option.preferences.speed, MinPlaybackSpeed, MaxPlaybackSpeed)
+            << L"\r\nPinned=" << (option.preferences.pinned ? 1 : 0)
+            << L"\r\nFavorite=" << (option.preferences.favorite ? 1 : 0) << L"\r\n";
     }
+    const size_t savedOrderCount = std::min(customOrder.size(), MaxVideos);
+    output << L"[CustomOrder]\r\nCount=" << savedOrderCount << L"\r\n";
+    for (size_t i = 0; i < savedOrderCount; ++i)
+        output << i << L'=' << quotePath(customOrder[i]) << L"\r\n";
     const auto isTrackedIdentity = [&](const FileIdentityEntry& entry) {
         if (!entry.identity.valid) return false;
         if (entry.directory) {
@@ -578,6 +600,7 @@ void Settings::Save(const fs::path& directory) const {
         if (!active.empty() && SameVideoPath(active, entry.path)) return true;
         if (std::any_of(videos.begin(), videos.end(), [&](const fs::path& v) { return SameVideoPath(v, entry.path); })) return true;
         if (std::any_of(excluded.begin(), excluded.end(), [&](const fs::path& e) { return SameVideoPath(e, entry.path); })) return true;
+        if (std::any_of(customOrder.begin(), customOrder.end(), [&](const fs::path& o) { return SameVideoPath(o, entry.path); })) return true;
         return std::any_of(wallpaperOptions.begin(), wallpaperOptions.end(),
             [&](const WallpaperOptions& opt) { return SameVideoPath(opt.path, entry.path); });
     };
@@ -635,6 +658,19 @@ void Settings::SetPreferences(const fs::path& path, WallpaperPreferences prefere
 }
 void Settings::ForgetPreferences(const fs::path& path) {
     std::erase_if(wallpaperOptions, [&](const WallpaperOptions& option) { return SameVideoPath(option.path, path); });
+}
+void Settings::ReplaceCustomOrderPath(const fs::path& oldPath, const fs::path& newPath) {
+    if (SameVideoPath(oldPath, newPath)) return;
+    const auto oldIt = std::find_if(customOrder.begin(), customOrder.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, oldPath); });
+    if (oldIt == customOrder.end()) return;
+    const bool hasNew = std::any_of(customOrder.begin(), customOrder.end(),
+        [&](const fs::path& entry) { return SameVideoPath(entry, newPath); });
+    if (hasNew) customOrder.erase(oldIt);
+    else *oldIt = newPath;
+}
+void Settings::ForgetCustomOrder(const fs::path& path) {
+    std::erase_if(customOrder, [&](const fs::path& entry) { return SameVideoPath(entry, path); });
 }
 FileIdentity Settings::IdentityFor(const fs::path& path, bool directory) const {
     const auto entry = std::find_if(fileIds.begin(), fileIds.end(),

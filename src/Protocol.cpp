@@ -31,6 +31,7 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"apply", CommandKind::Apply, 1, 1}, {L"remove", CommandKind::Remove, 1, 1},
         {L"relocate", CommandKind::Relocate, 2, 2},
         {L"relocate-batch", CommandKind::RelocateBatch, 2, MaxVideos * 2},
+        {L"reorder", CommandKind::Reorder, 1, MaxVideos},
         {L"add-folders", CommandKind::AddFolders, 1, MaxFolders},
         {L"remove-folder", CommandKind::RemoveFolder, 1, 1},
         {L"relocate-folder", CommandKind::RelocateFolder, 2, 2},
@@ -52,7 +53,9 @@ ParsedCommand ParseCommand(std::wstring_view text) {
         {L"video-volume", CommandKind::VideoVolume, 2, 2, 0, 100, 1},
         {L"video-audio", CommandKind::VideoAudio, 3, 3, 0, 1, 1, 0, 100, 2},
         {L"video-fit", CommandKind::VideoFit, 2, 2, 0, 2, 1},
-        {L"video-speed", CommandKind::VideoSpeed, 2, 2, 50, 200, 1}
+        {L"video-speed", CommandKind::VideoSpeed, 2, 2, 50, 200, 1},
+        {L"video-pin", CommandKind::VideoPin, 2, 2, 0, 1, 1},
+        {L"video-favorite", CommandKind::VideoFavorite, 2, 2, 0, 1, 1}
     };
     const auto found = std::find_if(std::begin(definitions), std::end(definitions),
         [&](const Definition& definition) { return definition.name == name; });
