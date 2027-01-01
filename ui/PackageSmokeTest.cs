@@ -79,9 +79,9 @@ public sealed partial class MainWindow
             var favoriteBadge = FindNamedDescendant<Border>(cardRoot, "FavoriteBadge");
             var favoriteStar = FindNamedDescendant<Microsoft.UI.Xaml.Shapes.Path>(cardRoot, "FavoriteStarPath");
             Expect(favoriteBadge is { Width: 22, Height: 22 } &&
-                favoriteStar is { Data: not null, Stretch: Stretch.Uniform, Width: 13, Height: 13,
+                favoriteStar is { Data: not null, Stretch: Stretch.None, Width: 12, Height: 12,
                     HorizontalAlignment: HorizontalAlignment.Center, VerticalAlignment: VerticalAlignment.Center },
-                "favorite badge renders a crisp centered vector star inside a uniform 22x22 badge");
+                "favorite badge renders an even-pixel 12x12 flat-arm vector star centered inside a uniform 22x22 badge");
             Expect(Root.Children.Contains(DropOverlay) && Grid.GetRow(DropOverlay) == 1,
                 "drop overlay covers the full window body including the navigation pane");
             var (colsMin, widthMin) = CalculateWallpaperGridMetrics(548);
