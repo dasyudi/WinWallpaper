@@ -76,6 +76,12 @@ public sealed partial class MainWindow
             }
             CollectTextBlocks(cardRow1);
             Expect(row1Texts.Count == 1, "wallpaper card footer displays only the single filename without size or format subtitle");
+            var favoriteBadge = FindNamedDescendant<Border>(cardRoot, "FavoriteBadge");
+            var favoriteStar = FindNamedDescendant<Microsoft.UI.Xaml.Shapes.Path>(cardRoot, "FavoriteStarPath");
+            Expect(favoriteBadge is { Width: 22, Height: 22 } &&
+                favoriteStar is { Data: not null, Stretch: Stretch.Uniform, Width: 13, Height: 13,
+                    HorizontalAlignment: HorizontalAlignment.Center, VerticalAlignment: VerticalAlignment.Center },
+                "favorite badge renders a crisp centered vector star inside a uniform 22x22 badge");
             Expect(Root.Children.Contains(DropOverlay) && Grid.GetRow(DropOverlay) == 1,
                 "drop overlay covers the full window body including the navigation pane");
             var (colsMin, widthMin) = CalculateWallpaperGridMetrics(548);
@@ -371,10 +377,10 @@ public sealed partial class MainWindow
                     new() { Pinned = false, Favorite = false, Muted = true }
                 ]
             });
-            Expect(VideosGrid.CanDragItems && VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
-                "manual sort with unfiltered multiple wallpapers enables drag reordering");
+            Expect(VideosGrid.CanDragItems && !VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
+                "manual sort with unfiltered multiple wallpapers enables custom full-area drag reordering");
             FilterSelector.SelectedIndex = 1;
-            Expect(videos.Count == 1 && videos[0].Path == options.Video && !VideosGrid.CanReorderItems,
+            Expect(videos.Count == 1 && videos[0].Path == options.Video && !VideosGrid.CanDragItems && !VideosGrid.AllowDrop,
                 "favorite filter surfaces only favorited wallpapers and disables drag reorder");
             FilterSelector.SelectedIndex = 2;
             Expect(videos.Count == 1 && videos[0].Path == options.Video,
@@ -383,18 +389,32 @@ public sealed partial class MainWindow
             SortSelector.SelectedIndex = 1;
             Expect(videos.Count == 3 && videos[0].Path == zPinned &&
                 StringComparer.CurrentCultureIgnoreCase.Compare(videos[1].FileName, videos[2].FileName) <= 0 &&
-                !VideosGrid.CanReorderItems,
+                !VideosGrid.CanDragItems && !VideosGrid.AllowDrop,
                 "name sort keeps pinned wallpapers at the top, orders the rest alphabetically, and disables drag reorder");
             SortSelector.SelectedIndex = 0;
-            Expect(VideosGrid.CanDragItems && VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
+            Expect(VideosGrid.CanDragItems && !VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
                 "returning to manual sort re-enables drag reordering");
             Expect(CanManualReorder("", 0, 0, 2) && !CanManualReorder("", 0, 0, 1) &&
                 !CanManualReorder("q", 0, 0, 3) && !CanManualReorder("", 1, 0, 3) && !CanManualReorder("", 0, 1, 3),
                 "manual reorder helper gates drag reordering to unfiltered manual sort with multiple items");
+            Expect(CalculateReorderTargetIndex(300, 50, 250, 194, 4, 6, 0, false) == 1 &&
+                CalculateReorderTargetIndex(900, 300, 250, 194, 4, 6, 0, false) == 5 &&
+                CalculateReorderTargetIndex(-20, -10, 250, 194, 4, 6, 0, false) == 0 &&
+                CalculateReorderTargetIndex(20, 20, 250, 194, 4, 6, 2, false) == 2 &&
+                CalculateReorderTargetIndex(900, 300, 250, 194, 4, 6, 2, true) == 1 &&
+                ResolveDropIndicatorSide(0, 2) == 1 && ResolveDropIndicatorSide(3, 1) == -1 && ResolveDropIndicatorSide(1, 1) == 0,
+                "grid slot calculation covers full card areas, empty trailing space, outer margins and pin boundaries");
             var pinA = new VideoItem(@"C:\wallpapers\a.mp4"); pinA.SetPreferences(new WallpaperPreferences { Pinned = true });
             var unpinB = new VideoItem(@"C:\wallpapers\b.mp4");
             var pinC = new VideoItem(@"C:\wallpapers\c.mp4"); pinC.SetPreferences(new WallpaperPreferences { Pinned = true });
             var unpinD = new VideoItem(@"C:\wallpapers\d.mp4");
+            pinA.SetDragging(true);
+            unpinB.SetDropIndicator(-1);
+            unpinD.SetDropIndicator(1);
+            Expect(pinA.CardOpacity < 0.5 &&
+                unpinB.DropBeforeVisibility == Visibility.Visible && unpinB.DropAfterVisibility == Visibility.Collapsed && unpinB.DropHighlightVisibility == Visibility.Visible &&
+                unpinD.DropAfterVisibility == Visibility.Visible && unpinD.DropBeforeVisibility == Visibility.Collapsed,
+                "drag visuals expose dimmed source state and left/right drop insertion indicators");
             Expect(NormalizeReorderedPaths([unpinD, pinC, unpinB, pinA]).SequenceEqual([pinC.Path, pinA.Path, unpinD.Path, unpinB.Path]),
                 "reorder normalization preserves relative order within pinned and unpinned partitions");
 

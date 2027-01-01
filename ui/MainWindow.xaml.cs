@@ -50,6 +50,9 @@ public sealed partial class MainWindow : Window
     private bool updating, refreshing, closing, pausedByMinimize, coreDisconnected;
     private bool volumeDragActive, volumePointerDown, volumeCommitRunning, volumeCommitPending, volumeFinalCommitRequested;
     private bool dialogOpen, compactCurrentCard, xamlRootSubscribed, themeApplied, internalReorderDragging;
+    private const string ReorderDragKey = "WinWallpaper.ReorderPath";
+    private VideoItem? draggingItem, dropTargetItem;
+    private int dragTargetIndex = -1;
     private DateTimeOffset lastMinSizeCheckAt = DateTimeOffset.MinValue;
     private ScrollViewer? videosScrollViewer;
     private bool showingCoreError, errorVideoMissing, initialRescanAttempted, autoRescanning, metadataScanRunning;
@@ -146,6 +149,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true;
+            ClearDragState();
             pausedByMinimize = false;
             timer.Stop();
             volumeCommitTimer.Stop();
@@ -217,7 +221,7 @@ public sealed partial class MainWindow : Window
         if (closing) return;
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
-            internalReorderDragging = false;
+            ClearDragState();
             dragLeaveTimer.Stop();
             if (DropOverlay.Visibility == Visibility.Visible) DropOverlay.Visibility = Visibility.Collapsed;
             if (volumePointerDown)
@@ -295,6 +299,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var next = await core.ReadAsync();
+            if (closing || internalReorderDragging) return;
             consecutiveReadFailures = 0;
             if (coreDisconnected)
             {
@@ -610,7 +615,7 @@ public sealed partial class MainWindow : Window
 
         var canReorder = CanManualReorder(query, filterIndex, sortIndex, matchingVideos.Count);
         VideosGrid.CanDragItems = canReorder;
-        VideosGrid.CanReorderItems = canReorder;
+        VideosGrid.CanReorderItems = false;
         VideosGrid.AllowDrop = canReorder;
 
         UpdateLibrarySection(VideosGrid, videos, matchingVideos, EmptyState,
@@ -692,34 +697,158 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    internal static int CalculateReorderTargetIndex(
+        double x, double y, double slotWidth, double slotHeight,
+        int columns, int itemCount, int pinnedCount, bool draggingPinned)
+    {
+        if (itemCount <= 1 || slotWidth <= 0 || slotHeight <= 0) return 0;
+        var safeColumns = Math.Max(1, columns);
+        var col = Math.Clamp((int)Math.Floor(x / slotWidth), 0, safeColumns - 1);
+        var row = Math.Max(0, (int)Math.Floor(y / slotHeight));
+        var clamped = Math.Clamp(row * safeColumns + col, 0, itemCount - 1);
+        var clampedPinned = Math.Clamp(pinnedCount, 0, itemCount);
+        var minIndex = draggingPinned ? 0 : Math.Min(clampedPinned, itemCount - 1);
+        var maxIndex = draggingPinned ? Math.Max(0, clampedPinned - 1) : itemCount - 1;
+        return minIndex <= maxIndex ? Math.Clamp(clamped, minIndex, maxIndex) : clamped;
+    }
+
+    internal static int ResolveDropIndicatorSide(int sourceIndex, int targetIndex) =>
+        targetIndex < sourceIndex ? -1 : targetIndex > sourceIndex ? 1 : 0;
+
+    private void ClearDragState()
+    {
+        draggingItem?.SetDragging(false);
+        draggingItem = null;
+        dropTargetItem?.SetDropIndicator(0);
+        dropTargetItem = null;
+        dragTargetIndex = -1;
+        internalReorderDragging = false;
+    }
+
+    private bool IsInternalReorderDrag(DragEventArgs args) =>
+        internalReorderDragging && draggingItem is not null &&
+        !args.DataView.Contains(StandardDataFormats.StorageItems);
+
+    private double MeasureGridRowHeight(ItemsWrapGrid panel, int columns)
+    {
+        if (videos.Count > columns &&
+            VideosGrid.ContainerFromIndex(0) is FrameworkElement first &&
+            VideosGrid.ContainerFromIndex(columns) is FrameworkElement nextRow)
+        {
+            var y0 = first.TransformToVisual(panel).TransformPoint(default).Y;
+            var y1 = nextRow.TransformToVisual(panel).TransformPoint(default).Y;
+            if (y1 - y0 > 40.0) return y1 - y0;
+        }
+        var start = Math.Max(0, panel.FirstVisibleIndex);
+        var end = Math.Min(videos.Count - 1, Math.Max(start, panel.LastVisibleIndex));
+        for (var i = start; i <= end; ++i)
+        {
+            if (VideosGrid.ContainerFromIndex(i) is FrameworkElement { ActualHeight: > 40.0 } container)
+                return container.ActualHeight + container.Margin.Top + container.Margin.Bottom;
+        }
+        return 194.0;
+    }
+
+    private int ResolveDragTargetIndex(DragEventArgs args)
+    {
+        if (draggingItem is null || videos.Count <= 1) return -1;
+        if (VideosGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return videos.IndexOf(draggingItem);
+        var slotWidth = !double.IsNaN(panel.ItemWidth) && panel.ItemWidth > 0 ? panel.ItemWidth : 239.0;
+        var columns = panel.MaximumRowsOrColumns > 0
+            ? panel.MaximumRowsOrColumns
+            : Math.Max(1, (int)Math.Floor((VideosGrid.ActualWidth + 12.0) / slotWidth));
+        var slotHeight = MeasureGridRowHeight(panel, columns);
+        var pos = args.GetPosition(panel);
+        var pinnedCount = 0;
+        for (var i = 0; i < videos.Count; ++i)
+            if (videos[i].Pinned) ++pinnedCount;
+        return CalculateReorderTargetIndex(pos.X, pos.Y, slotWidth, slotHeight, columns, videos.Count, pinnedCount, draggingItem.Pinned);
+    }
+
+    private void HandleReorderDragOver(DragEventArgs args)
+    {
+        if (!IsInternalReorderDrag(args)) return;
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.DragUIOverride.IsCaptionVisible = false;
+        args.DragUIOverride.IsGlyphVisible = false;
+        args.Handled = true;
+        if (videosScrollViewer is { ScrollableHeight: > 0 } scroller)
+        {
+            var viewportPos = args.GetPosition(VideosGrid);
+            const double edgeZone = 48.0;
+            if (viewportPos.Y is >= -24.0 and < edgeZone && scroller.VerticalOffset > 0)
+            {
+                var delta = Math.Clamp((edgeZone - viewportPos.Y) * 0.35, 6.0, 24.0);
+                scroller.ChangeView(null, Math.Max(0, scroller.VerticalOffset - delta), null, disableAnimation: true);
+            }
+            else if (viewportPos.Y > VideosGrid.ActualHeight - edgeZone && viewportPos.Y <= VideosGrid.ActualHeight + 24.0 &&
+                scroller.VerticalOffset < scroller.ScrollableHeight)
+            {
+                var delta = Math.Clamp((viewportPos.Y - (VideosGrid.ActualHeight - edgeZone)) * 0.35, 6.0, 24.0);
+                scroller.ChangeView(null, Math.Min(scroller.ScrollableHeight, scroller.VerticalOffset + delta), null, disableAnimation: true);
+            }
+        }
+        var targetIndex = ResolveDragTargetIndex(args);
+        var sourceIndex = videos.IndexOf(draggingItem!);
+        dragTargetIndex = targetIndex;
+        var side = sourceIndex >= 0 && targetIndex >= 0 ? ResolveDropIndicatorSide(sourceIndex, targetIndex) : 0;
+        var nextTarget = side != 0 && targetIndex >= 0 && targetIndex < videos.Count ? videos[targetIndex] : null;
+        if (!ReferenceEquals(dropTargetItem, nextTarget))
+        {
+            dropTargetItem?.SetDropIndicator(0);
+            dropTargetItem = nextTarget;
+        }
+        dropTargetItem?.SetDropIndicator(side);
+    }
+
+    private async Task HandleReorderDropAsync(DragEventArgs args)
+    {
+        if (!IsInternalReorderDrag(args)) return;
+        var item = draggingItem!;
+        var targetIndex = ResolveDragTargetIndex(args);
+        if (targetIndex < 0) targetIndex = dragTargetIndex;
+        var sourceIndex = videos.IndexOf(item);
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.Handled = true;
+        ClearDragState();
+        if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex != targetIndex && targetIndex < videos.Count)
+        {
+            videos.Move(sourceIndex, targetIndex);
+            VideosGrid.SelectedItem = item;
+            var reordered = NormalizeReorderedPaths(videos);
+            if (!SameStringArray(reordered, state.Videos))
+                await SendAsync("reorder", reordered);
+            else
+                UpdateLibraryView();
+        }
+    }
+
     private void VideosGrid_DragItemsStarting(object sender, DragItemsStartingEventArgs args)
     {
-        if (closing || !VideosGrid.CanReorderItems)
+        if (closing || !VideosGrid.CanDragItems || args.Items.FirstOrDefault() is not VideoItem item)
         {
             args.Cancel = true;
             return;
         }
+        ClearDragState();
+        draggingItem = item;
         internalReorderDragging = true;
+        item.SetDragging(true);
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+        args.Data.Properties[ReorderDragKey] = item.Path;
+        args.Data.SetText(item.FileName);
         dragLeaveTimer.Stop();
         if (DropOverlay.Visibility == Visibility.Visible) DropOverlay.Visibility = Visibility.Collapsed;
     }
 
-    private async void VideosGrid_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private void VideosGrid_DragOver(object sender, DragEventArgs args) => HandleReorderDragOver(args);
+
+    private async void VideosGrid_Drop(object sender, DragEventArgs args)
     {
-        internalReorderDragging = false;
-        if (closing || videos.Count <= 1 || !VideosGrid.CanReorderItems) return;
-        var reordered = NormalizeReorderedPaths(videos);
-        var rawChanged = videos.Count != reordered.Length ||
-            Enumerable.Range(0, videos.Count).Any(i => !string.Equals(videos[i].Path, reordered[i], StringComparison.OrdinalIgnoreCase));
-        if (!SameStringArray(reordered, state.Videos))
-        {
-            await SendAsync("reorder", reordered);
-        }
-        else if (rawChanged)
-        {
-            UpdateLibraryView();
-        }
+        if (IsInternalReorderDrag(args)) await HandleReorderDropAsync(args);
     }
+
+    private void VideosGrid_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args) => ClearDragState();
 
     private async Task EnsureLibraryMetadataAsync()
     {
@@ -1448,7 +1577,12 @@ public sealed partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs args)
     {
-        if (internalReorderDragging || !args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (internalReorderDragging)
+        {
+            if (!args.Handled) HandleReorderDragOver(args);
+            return;
+        }
+        if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         dragLeaveTimer.Stop();
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = "导入壁纸或文件夹";
@@ -1459,7 +1593,17 @@ public sealed partial class MainWindow : Window
 
     private void Window_DragLeave(object sender, DragEventArgs args)
     {
-        if (internalReorderDragging || DropOverlay.Visibility != Visibility.Visible) return;
+        if (internalReorderDragging)
+        {
+            var leavePos = args.GetPosition(Root);
+            if (leavePos.X <= 2 || leavePos.Y <= 2 || leavePos.X >= Root.ActualWidth - 2 || leavePos.Y >= Root.ActualHeight - 2)
+            {
+                dropTargetItem?.SetDropIndicator(0);
+                dropTargetItem = null;
+            }
+            return;
+        }
+        if (DropOverlay.Visibility != Visibility.Visible) return;
         var pos = args.GetPosition(Root);
         if (pos.X <= 2 || pos.Y <= 2 || pos.X >= Root.ActualWidth - 2 || pos.Y >= Root.ActualHeight - 2)
         {
@@ -1475,7 +1619,11 @@ public sealed partial class MainWindow : Window
 
     private async void Window_Drop(object sender, DragEventArgs args)
     {
-        if (internalReorderDragging) return;
+        if (internalReorderDragging)
+        {
+            if (!args.Handled) await HandleReorderDropAsync(args);
+            return;
+        }
         dragLeaveTimer.Stop();
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;

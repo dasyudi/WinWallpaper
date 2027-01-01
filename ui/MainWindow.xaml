@@ -80,7 +80,7 @@
                 <Setter Property="VerticalContentAlignment" Value="Stretch" />
             </Style>
             <DataTemplate x:Key="WallpaperCard" x:DataType="local:VideoItem">
-                <Border HorizontalAlignment="Stretch" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"
+                <Border HorizontalAlignment="Stretch" Opacity="{x:Bind CardOpacity, Mode=OneWay}" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"
                     ContextRequested="Wallpaper_ContextRequested" DoubleTapped="Wallpaper_DoubleTapped">
                     <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                         <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="7,7,0,0">
@@ -90,34 +90,37 @@
                             </Grid>
                         </Border>
                         <StackPanel Orientation="Horizontal" Spacing="6" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left">
-                            <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3"
+                            <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Height="22" Padding="8,0"
                                 Visibility="{x:Bind BadgeVisibility, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" VerticalAlignment="Center" />
                             </Border>
-                            <Border Background="#CC000000" BorderBrush="#FFC83D" BorderThickness="1" CornerRadius="4" Padding="6,2"
+                            <Border Background="#CC000000" BorderBrush="#FFC83D" BorderThickness="1" CornerRadius="4" Height="22" Padding="6,0"
                                 Visibility="{x:Bind MissingBadgeVisibility, Mode=OneWay}"
                                 ToolTipService.ToolTip="找不到原文件，可右键重新定位">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE7BA;" FontSize="11" Foreground="#FFC83D" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="#FFC83D" VerticalAlignment="Center" />
                                     <TextBlock Text="文件缺失" FontSize="11" Foreground="White" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="4" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Right">
-                            <Border Background="#A6000000" CornerRadius="4" Padding="6,3"
+                            <Border Background="#A6000000" CornerRadius="4" Width="22" Height="22"
                                 Visibility="{x:Bind PinnedVisibility, Mode=OneWay}"
                                 ToolTipService.ToolTip="已置顶">
-                                <FontIcon Glyph="&#xE718;" FontSize="11" Foreground="White" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE718;" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                            <Border Background="#A6000000" CornerRadius="4" Padding="6,3"
+                            <Border x:Name="FavoriteBadge" Background="#A6000000" CornerRadius="4" Width="22" Height="22"
                                 Visibility="{x:Bind FavoriteVisibility, Mode=OneWay}"
                                 ToolTipService.ToolTip="已收藏">
-                                <FontIcon Glyph="&#xE735;" FontSize="11" Foreground="#FFD54F" VerticalAlignment="Center" />
+                                <Path x:Name="FavoriteStarPath"
+                                    Data="M 6.89,0.76 Q 7.23,0.00 7.56,0.76 L 9.11,4.26 Q 9.31,4.73 9.83,4.78 L 13.63,5.17 Q 14.46,5.25 13.84,5.80 L 10.99,8.35 Q 10.60,8.70 10.71,9.20 L 11.52,12.94 Q 11.70,13.75 10.98,13.33 L 7.67,11.41 Q 7.23,11.15 6.78,11.41 L 3.48,13.33 Q 2.76,13.75 2.94,12.94 L 3.74,9.20 Q 3.85,8.70 3.47,8.35 L 0.62,5.80 Q 0.00,5.25 0.82,5.17 L 4.63,4.78 Q 5.14,4.73 5.35,4.26 Z"
+                                    Width="13" Height="13" Stretch="Uniform" Fill="#FFD54F"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                            <Border Background="#A6000000" CornerRadius="4" Padding="6,3"
+                            <Border Background="#A6000000" CornerRadius="4" Height="22" MinWidth="22" Padding="6,0"
                                 Visibility="{x:Bind AudioIndicatorVisibility, Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE767;" FontSize="11" Foreground="White" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE767;" FontSize="12" Foreground="White" VerticalAlignment="Center" />
                                     <TextBlock Text="{x:Bind AudioIndicatorText, Mode=OneWay}" Visibility="{x:Bind AudioIndicatorTextVisibility, Mode=OneWay}" FontSize="11" Foreground="White" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Border>
@@ -125,6 +128,14 @@
                         <Grid Grid.Row="1" Padding="14,10">
                             <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind TooltipText}" />
                         </Grid>
+                        <Border Grid.RowSpan="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="7"
+                            Visibility="{x:Bind DropHighlightVisibility, Mode=OneWay}" IsHitTestVisible="False" />
+                        <Border Grid.RowSpan="2" Width="4" CornerRadius="2" Margin="2,8,0,8" HorizontalAlignment="Left"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Visibility="{x:Bind DropBeforeVisibility, Mode=OneWay}" IsHitTestVisible="False" />
+                        <Border Grid.RowSpan="2" Width="4" CornerRadius="2" Margin="0,8,2,8" HorizontalAlignment="Right"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Visibility="{x:Bind DropAfterVisibility, Mode=OneWay}" IsHitTestVisible="False" />
                     </Grid>
                 </Border>
             </DataTemplate>
@@ -400,7 +411,8 @@
                                 <TextBlock x:Name="EmptyState" Grid.Row="1" Text="尚未导入视频" Margin="0,2,0,2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <GridView x:Name="VideosGrid" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
                                     CanDragItems="False" CanReorderItems="False" AllowDrop="False"
-                                    DragItemsStarting="VideosGrid_DragItemsStarting" DragItemsCompleted="VideosGrid_DragItemsCompleted"
+                                    DragItemsStarting="VideosGrid_DragItemsStarting" DragOver="VideosGrid_DragOver"
+                                    Drop="VideosGrid_Drop" DragItemsCompleted="VideosGrid_DragItemsCompleted"
                                     SelectionChanged="Wallpaper_SelectionChanged" KeyDown="WallpaperGrid_KeyDown" ItemTemplate="{StaticResource WallpaperCard}"
                                     ItemContainerStyle="{StaticResource WallpaperCardStyle}"
                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"

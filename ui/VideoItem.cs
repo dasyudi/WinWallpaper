@@ -69,7 +69,8 @@ public sealed class VideoItem : INotifyPropertyChanged
     }
     private ImageSource? thumbnail;
     public ImageSource? Thumbnail { get => thumbnail; private set { thumbnail = value; Changed(nameof(Thumbnail)); } }
-    private bool active, pending, queued;
+    private bool active, pending, queued, dragging;
+    private int dropIndicatorSide;
     private readonly ThumbnailLoadRequest thumbnailRequest;
     public Visibility ActiveVisibility => active ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => active || pending ? Visibility.Visible : Visibility.Collapsed;
@@ -77,10 +78,31 @@ public sealed class VideoItem : INotifyPropertyChanged
     public Visibility MissingBadgeVisibility => IsMissing ? Visibility.Visible : Visibility.Collapsed;
     public Visibility PinnedVisibility => Pinned ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FavoriteVisibility => Favorite ? Visibility.Visible : Visibility.Collapsed;
+    public double CardOpacity => dragging ? 0.38 : 1.0;
+    public Visibility DropBeforeVisibility => dropIndicatorSide < 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility DropAfterVisibility => dropIndicatorSide > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility DropHighlightVisibility => dropIndicatorSide != 0 ? Visibility.Visible : Visibility.Collapsed;
     public Visibility AudioIndicatorVisibility => !Muted && Volume > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string AudioIndicatorText => Volume < 100 ? $"{Volume}%" : "";
     public Visibility AudioIndicatorTextVisibility => !Muted && Volume is > 0 and < 100 ? Visibility.Visible : Visibility.Collapsed;
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void SetDragging(bool value)
+    {
+        if (dragging == value) return;
+        dragging = value;
+        Changed(nameof(CardOpacity));
+    }
+
+    internal void SetDropIndicator(int side)
+    {
+        var normalized = side < 0 ? -1 : side > 0 ? 1 : 0;
+        if (dropIndicatorSide == normalized) return;
+        dropIndicatorSide = normalized;
+        Changed(nameof(DropBeforeVisibility));
+        Changed(nameof(DropAfterVisibility));
+        Changed(nameof(DropHighlightVisibility));
+    }
 
     public VideoItem(string path)
     {
