@@ -8,7 +8,7 @@ public sealed class WallpaperSettingsTests
 {
     private static CoreState Snapshot => new() { Version = CoreClient.ExpectedVersion, Protocol = CoreClient.ExpectedProtocol, ProcessId = 42,
         Videos = [@"C:\wallpapers\a.mp4", @"C:\wallpapers\b.mp4"], Active = @"C:\wallpapers\a.mp4",
-        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100, Speed = 100 }, new() { Fit = 2, Muted = false, Volume = 45, Speed = 125 }],
+        VideoSettings = [new() { Fit = 1, Muted = true, Volume = 100, Speed = 100, Pinned = true, Favorite = false }, new() { Fit = 2, Muted = false, Volume = 45, Speed = 125, Pinned = false, Favorite = true }],
         Folders = [new() { Path = @"C:\wallpapers", Available = true, VideoCount = 2 }],
         StandaloneFiles = [@"C:\wallpapers\a.mp4"], StandaloneFileStates = [true],
         Excluded = [@"C:\wallpapers\hidden.mp4"] };
@@ -21,10 +21,14 @@ public sealed class WallpaperSettingsTests
         Assert.IsTrue(state.VideoSettings[0].Muted);
         Assert.AreEqual(100, state.VideoSettings[0].Volume);
         Assert.AreEqual(100, state.VideoSettings[0].Speed);
+        Assert.IsTrue(state.VideoSettings[0].Pinned);
+        Assert.IsFalse(state.VideoSettings[0].Favorite);
         Assert.AreEqual(2, state.VideoSettings[1].Fit);
         Assert.IsFalse(state.VideoSettings[1].Muted);
         Assert.AreEqual(45, state.VideoSettings[1].Volume);
         Assert.AreEqual(125, state.VideoSettings[1].Speed);
+        Assert.IsFalse(state.VideoSettings[1].Pinned);
+        Assert.IsTrue(state.VideoSettings[1].Favorite);
         Assert.HasCount(1, state.Folders);
         Assert.HasCount(1, state.StandaloneFiles);
         Assert.HasCount(1, state.StandaloneFileStates);

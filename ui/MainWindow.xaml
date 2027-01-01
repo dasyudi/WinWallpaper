@@ -80,7 +80,7 @@
                 <Setter Property="VerticalContentAlignment" Value="Stretch" />
             </Style>
             <DataTemplate x:Key="WallpaperCard" x:DataType="local:VideoItem">
-                <Border HorizontalAlignment="Stretch" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"
+                <Border HorizontalAlignment="Stretch" Opacity="{x:Bind CardOpacity, Mode=OneWay}" Background="Transparent" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"
                     ContextRequested="Wallpaper_ContextRequested" DoubleTapped="Wallpaper_DoubleTapped">
                     <Grid><Grid.RowDefinitions><RowDefinition Height="136" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                         <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="7,7,0,0">
@@ -89,21 +89,53 @@
                                 <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
                             </Grid>
                         </Border>
-                        <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="8,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left"
-                            Visibility="{x:Bind BadgeVisibility, Mode=OneWay}">
-                            <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                        </Border>
-                        <Border Background="#A6000000" CornerRadius="4" Padding="6,3" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Right"
-                            Visibility="{x:Bind AudioIndicatorVisibility, Mode=OneWay}">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <FontIcon Glyph="&#xE767;" FontSize="11" Foreground="White" VerticalAlignment="Center" />
-                                <TextBlock Text="{x:Bind AudioIndicatorText, Mode=OneWay}" Visibility="{x:Bind AudioIndicatorTextVisibility, Mode=OneWay}" FontSize="11" Foreground="White" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Border>
-                        <StackPanel Grid.Row="1" Padding="14" Spacing="4">
-                            <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind TooltipText}" />
-                            <TextBlock Text="{x:Bind Details, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Details, Mode=OneWay}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Left">
+                            <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Height="22" Padding="8,0"
+                                Visibility="{x:Bind BadgeVisibility, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Background="#CC000000" BorderBrush="#FFC83D" BorderThickness="1" CornerRadius="4" Height="22" Padding="6,0"
+                                Visibility="{x:Bind MissingBadgeVisibility, Mode=OneWay}"
+                                ToolTipService.ToolTip="找不到原文件，可右键重新定位">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="#FFC83D" VerticalAlignment="Center" />
+                                    <TextBlock Text="文件缺失" FontSize="11" Foreground="White" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Right">
+                            <Border Background="#A6000000" CornerRadius="4" Width="22" Height="22"
+                                Visibility="{x:Bind PinnedVisibility, Mode=OneWay}"
+                                ToolTipService.ToolTip="已置顶">
+                                <FontIcon Glyph="&#xE718;" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="FavoriteBadge" Background="#A6000000" CornerRadius="4" Width="22" Height="22"
+                                Visibility="{x:Bind FavoriteVisibility, Mode=OneWay}"
+                                ToolTipService.ToolTip="已收藏">
+                                <Path x:Name="FavoriteStarPath"
+                                    Data="M 6.00,0.15 L 7.42,4.51 L 12.00,4.51 L 8.29,7.20 L 9.71,11.56 L 6.00,8.87 L 2.29,11.56 L 3.71,7.20 L 0.00,4.51 L 4.58,4.51 Z"
+                                    Width="12" Height="12" Stretch="None" Fill="#FFD54F"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border Background="#A6000000" CornerRadius="4" Height="22" MinWidth="22" Padding="6,0"
+                                Visibility="{x:Bind AudioIndicatorVisibility, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE767;" FontSize="12" Foreground="White" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind AudioIndicatorText, Mode=OneWay}" Visibility="{x:Bind AudioIndicatorTextVisibility, Mode=OneWay}" FontSize="11" Foreground="White" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        <Grid Grid.Row="1" Padding="14,10">
+                            <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind TooltipText}" />
+                        </Grid>
+                        <Border Grid.RowSpan="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="7"
+                            Visibility="{x:Bind DropHighlightVisibility, Mode=OneWay}" IsHitTestVisible="False" />
+                        <Border Grid.RowSpan="2" Width="4" CornerRadius="2" Margin="2,8,0,8" HorizontalAlignment="Left"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Visibility="{x:Bind DropBeforeVisibility, Mode=OneWay}" IsHitTestVisible="False" />
+                        <Border Grid.RowSpan="2" Width="4" CornerRadius="2" Margin="0,8,2,8" HorizontalAlignment="Right"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Visibility="{x:Bind DropAfterVisibility, Mode=OneWay}" IsHitTestVisible="False" />
                     </Grid>
                 </Border>
             </DataTemplate>
@@ -141,10 +173,10 @@
                 </Border>
             </DataTemplate>
         </Grid.Resources>
-        <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <Grid x:Name="TitleBar" Background="Transparent" Padding="20,0,0,0">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
-                <Image Source="ms-appx:///WinWallpaper.png" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center" />
+        <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Grid x:Name="TitleBar" Background="Transparent" Padding="16,0,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
+                <Image Source="ms-appx:///WinWallpaper.png" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
                 <TextBlock Text="WinWallpaper" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
@@ -179,9 +211,9 @@
                     Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
             </NavigationView.PaneFooter>
             <Grid>
-                <Grid Padding="28,16,28,24">
+                <Grid x:Name="ContentHost" Padding="28,8,28,24">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <StackPanel x:Name="NotificationHost" Spacing="8" Margin="0,0,0,16" Visibility="Collapsed">
+                    <StackPanel x:Name="NotificationHost" Spacing="8" Margin="0,0,0,12" Visibility="Collapsed">
                         <InfoBar x:Name="ErrorBar" IsOpen="False" Severity="Error" IsClosable="True" Closed="ErrorBar_Closed">
                             <InfoBar.ActionButton>
                                 <Button x:Name="ErrorActionButton" Visibility="Collapsed" Click="ErrorAction_Click" />
@@ -193,11 +225,11 @@
                             </InfoBar.ActionButton>
                         </InfoBar>
                     </StackPanel>
-                    <Grid Grid.Row="1" ColumnSpacing="12" Margin="0,0,0,16">
+                    <Grid x:Name="ContentHeaderRow" Grid.Row="1" ColumnSpacing="12" Margin="0,0,0,12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <AutoSuggestBox x:Name="WallpaperSearch" MinWidth="160" VerticalAlignment="Center" QueryIcon="Find"
                             PlaceholderText="搜索文件名" AutomationProperties.Name="按文件名搜索壁纸" TextChanged="WallpaperSearch_TextChanged" />
-                        <StackPanel x:Name="PageHeading" Spacing="6" Visibility="Collapsed">
+                        <StackPanel x:Name="PageHeading" Spacing="4" Visibility="Collapsed">
                             <TextBlock Text="设置" Style="{ThemeResource TitleTextBlockStyle}" />
                             <TextBlock Text="管理全局播放行为、应用主题、开机启动和壁纸来源。" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -351,6 +383,7 @@
                                 <TextBlock Text="筛选" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 <ComboBox x:Name="FilterSelector" Width="120" SelectedIndex="0" SelectionChanged="FilterSort_SelectionChanged" AutomationProperties.Name="筛选壁纸">
                                     <ComboBoxItem Content="全部壁纸" />
+                                    <ComboBoxItem Content="已收藏" />
                                     <ComboBoxItem Content="有声视频" />
                                     <ComboBoxItem Content="缺失文件" />
                                 </ComboBox>
@@ -358,7 +391,7 @@
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <TextBlock Text="排序" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 <ComboBox x:Name="SortSelector" Width="128" SelectedIndex="0" SelectionChanged="FilterSort_SelectionChanged" AutomationProperties.Name="排序壁纸">
-                                    <ComboBoxItem Content="导入顺序" />
+                                    <ComboBoxItem Content="手动排序" />
                                     <ComboBoxItem Content="按名称" />
                                     <ComboBoxItem Content="按文件大小" />
                                     <ComboBoxItem Content="按修改时间" />
@@ -377,6 +410,9 @@
                                 </Grid>
                                 <TextBlock x:Name="EmptyState" Grid.Row="1" Text="尚未导入视频" Margin="0,2,0,2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <GridView x:Name="VideosGrid" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
+                                    CanDragItems="False" CanReorderItems="False" AllowDrop="False"
+                                    DragItemsStarting="VideosGrid_DragItemsStarting" DragOver="VideosGrid_DragOver"
+                                    Drop="VideosGrid_Drop" DragItemsCompleted="VideosGrid_DragItemsCompleted"
                                     SelectionChanged="Wallpaper_SelectionChanged" KeyDown="WallpaperGrid_KeyDown" ItemTemplate="{StaticResource WallpaperCard}"
                                     ItemContainerStyle="{StaticResource WallpaperCardStyle}"
                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"

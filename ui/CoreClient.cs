@@ -29,6 +29,8 @@ public sealed record WallpaperPreferences
     public int Volume { get; init; } = 100;
     public int Fit { get; init; }
     public int Speed { get; init; } = 100;
+    public bool Pinned { get; init; }
+    public bool Favorite { get; init; }
 }
 
 public sealed record CoreState
@@ -85,7 +87,7 @@ internal sealed class CoreClient
     private const nuint CopyDataTag = 0x514A0002;
     private const int MaxCommandBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 16 * 1024 * 1024;
-    internal const int ExpectedProtocol = 7;
+    internal const int ExpectedProtocol = 8;
     internal const int MaxVideos = 500;
     internal const int MaxFolders = 50;
     internal const int MaxExcluded = 2000;

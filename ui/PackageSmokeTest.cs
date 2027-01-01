@@ -34,6 +34,8 @@ public sealed partial class MainWindow
             {
                 Root.RequestedTheme = theme;
                 Navigation.ApplyTemplate();
+                if (FindNamedDescendant<SplitView>(Navigation, "RootSplitView") is { } splitView)
+                    splitView.ApplyTemplate();
                 ImportButton.ApplyTemplate();
                 RepairPathsButton.ApplyTemplate();
                 CoverageSelector.ApplyTemplate();
@@ -43,9 +45,43 @@ public sealed partial class MainWindow
                 MuteOtherAudioToggle.ApplyTemplate();
                 ThemeSelector.ApplyTemplate();
                 StartupToggle.ApplyTemplate();
+                var paneGrid = FindNamedDescendant<Grid>(Navigation, "PaneContentGrid");
+                var contentGrid = FindNamedDescendant<Grid>(Navigation, "ContentGrid");
+                Expect(paneGrid is not null && paneGrid.Margin.Top == 6 &&
+                    contentGrid is not null && contentGrid.BorderThickness == new Thickness(0) &&
+                    contentGrid.CornerRadius == new CornerRadius(0) &&
+                    contentGrid.Background is SolidColorBrush { Color.A: 0 },
+                    $"borderless Mica NavigationView template applies aligned top margin and transparent surface in {theme} theme");
                 Expect(Root.Resources["SettingsCard"] is Style, $"settings styles resolve in {theme} theme");
             }
-            Expect(App.ResourceFailureCount == 0, "all XAML theme resources including accent DropDownButton resolve without failures");
+            Expect(App.ResourceFailureCount == 0, "all XAML theme resources including accent DropDownButton and borderless NavigationView resolve without failures");
+            Expect(Root.RowDefinitions[0].Height.Value == 32 &&
+                (!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported() ||
+                    AppWindow.TitleBar.PreferredHeightOption == Microsoft.UI.Windowing.TitleBarHeightOption.Standard) &&
+                Application.Current.Resources["NavigationViewPaneContentGridMargin"] is Thickness { Top: 6 } &&
+                Application.Current.Resources["NavigationViewContentGridBorderThickness"] is Thickness { Left: 0, Top: 0, Right: 0, Bottom: 0 } &&
+                Application.Current.Resources["NavigationViewContentGridCornerRadius"] is CornerRadius { TopLeft: 0, TopRight: 0, BottomRight: 0, BottomLeft: 0 } &&
+                ContentHost.Padding.Top == 8,
+                "compact 32 DIP title bar, borderless Mica content surface and aligned top baselines match Windows Settings");
+            var cardTemplate = (DataTemplate)Root.Resources["WallpaperCard"];
+            var cardRoot = (Border)cardTemplate.LoadContent();
+            var cardGrid = (Grid)cardRoot.Child;
+            var cardRow1 = cardGrid.Children.OfType<FrameworkElement>().Single(child => Grid.GetRow(child) == 1);
+            var row1Texts = new List<TextBlock>();
+            void CollectTextBlocks(DependencyObject node)
+            {
+                if (node is TextBlock tb) row1Texts.Add(tb);
+                var count = VisualTreeHelper.GetChildrenCount(node);
+                for (var i = 0; i < count; ++i) CollectTextBlocks(VisualTreeHelper.GetChild(node, i));
+            }
+            CollectTextBlocks(cardRow1);
+            Expect(row1Texts.Count == 1, "wallpaper card footer displays only the single filename without size or format subtitle");
+            var favoriteBadge = FindNamedDescendant<Border>(cardRoot, "FavoriteBadge");
+            var favoriteStar = FindNamedDescendant<Microsoft.UI.Xaml.Shapes.Path>(cardRoot, "FavoriteStarPath");
+            Expect(favoriteBadge is { Width: 22, Height: 22 } &&
+                favoriteStar is { Data: not null, Stretch: Stretch.None, Width: 12, Height: 12,
+                    HorizontalAlignment: HorizontalAlignment.Center, VerticalAlignment: VerticalAlignment.Center },
+                "favorite badge renders an even-pixel 12x12 flat-arm vector star centered inside a uniform 22x22 badge");
             Expect(Root.Children.Contains(DropOverlay) && Grid.GetRow(DropOverlay) == 1,
                 "drop overlay covers the full window body including the navigation pane");
             var (colsMin, widthMin) = CalculateWallpaperGridMetrics(548);
@@ -105,19 +141,38 @@ public sealed partial class MainWindow
             Expect(VideoItem.FormatFileSize(512) == "512 B" && VideoItem.FormatFileSize(2048) == "2 KB" &&
                 VideoItem.FormatFileSize(5 * 1024 * 1024) == "5 MB", "file sizes avoid displaying 0 MB for small images");
             var alternate = Path.Combine(options.ReportDirectory, "other-wallpaper.mp4");
-            ApplyState(new CoreState { Videos = [options.Video, alternate], VideoSettings = [new(), new() { Fit = 2, Muted = false, Volume = 50, Speed = 150 }] });
+            ApplyState(new CoreState
+            {
+                Videos = [options.Video, alternate],
+                VideoSettings =
+                [
+                    new() { Pinned = true },
+                    new() { Fit = 2, Muted = false, Volume = 50, Speed = 150, Favorite = true }
+                ],
+                StandaloneFiles = [options.Video, alternate],
+                StandaloneFileStates = [true, false]
+            });
             var firstMenu = CreateWallpaperMenu(videos[0]);
             var secondMenu = CreateWallpaperMenu(videos[1]);
-            var firstModes = ((MenuFlyoutSubItem)firstMenu.Items[2]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
-            var secondModes = ((MenuFlyoutSubItem)secondMenu.Items[2]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
+            var firstPin = (ToggleMenuFlyoutItem)firstMenu.Items[1];
+            var secondPin = (ToggleMenuFlyoutItem)secondMenu.Items[1];
+            var firstFavorite = (ToggleMenuFlyoutItem)firstMenu.Items[2];
+            var secondFavorite = (ToggleMenuFlyoutItem)secondMenu.Items[2];
+            Expect(firstPin.Text == "置顶壁纸" && firstPin.IsChecked && !secondPin.IsChecked &&
+                firstFavorite.Text == "收藏壁纸" && !firstFavorite.IsChecked && secondFavorite.IsChecked &&
+                ((firstFavorite.Icon as FontIcon)?.Glyph == "\uE734") &&
+                ((secondFavorite.Icon as FontIcon)?.Glyph == "\uE735"),
+                "each wallpaper context menu exposes independent pin and favorite toggles");
+            var firstModes = ((MenuFlyoutSubItem)firstMenu.Items[4]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
+            var secondModes = ((MenuFlyoutSubItem)secondMenu.Items[4]).Items.Cast<RadioMenuFlyoutItem>().ToArray();
             Expect(firstModes.Length == 3 && firstModes[0].IsChecked && secondModes[2].IsChecked &&
                 firstModes[0].GroupName != secondModes[0].GroupName, "wallpaper fit menu choices are independent radio groups");
-            Expect(((ToggleMenuFlyoutItem)firstMenu.Items[3]).IsChecked && !((ToggleMenuFlyoutItem)secondMenu.Items[3]).IsChecked,
+            Expect(((ToggleMenuFlyoutItem)firstMenu.Items[5]).IsChecked && !((ToggleMenuFlyoutItem)secondMenu.Items[5]).IsChecked,
                 "each wallpaper context menu shows its own mute preference");
-            var firstMuteIcon = (((ToggleMenuFlyoutItem)firstMenu.Items[3]).Icon as FontIcon)?.Glyph;
-            var secondMuteIcon = (((ToggleMenuFlyoutItem)secondMenu.Items[3]).Icon as FontIcon)?.Glyph;
-            var firstVolume = (MenuFlyoutSubItem)firstMenu.Items[4];
-            var secondVolume = (MenuFlyoutSubItem)secondMenu.Items[4];
+            var firstMuteIcon = (((ToggleMenuFlyoutItem)firstMenu.Items[5]).Icon as FontIcon)?.Glyph;
+            var secondMuteIcon = (((ToggleMenuFlyoutItem)secondMenu.Items[5]).Icon as FontIcon)?.Glyph;
+            var firstVolume = (MenuFlyoutSubItem)firstMenu.Items[6];
+            var secondVolume = (MenuFlyoutSubItem)secondMenu.Items[6];
             var firstVolumeIcon = (firstVolume.Icon as FontIcon)?.Glyph;
             var secondVolumeIcon = (secondVolume.Icon as FontIcon)?.Glyph;
             Expect(firstMuteIcon == "\uE74F" && firstVolumeIcon == "\uE74F" &&
@@ -127,24 +182,28 @@ public sealed partial class MainWindow
                 ((RadioMenuFlyoutItem)firstVolume.Items[0]).IsChecked &&
                 ((RadioMenuFlyoutItem)secondVolume.Items[2]).IsChecked,
                 "each video context menu shows its own volume submenu and preset check");
-            var firstSpeed = (MenuFlyoutSubItem)firstMenu.Items[5];
-            var secondSpeed = (MenuFlyoutSubItem)secondMenu.Items[5];
+            var firstSpeed = (MenuFlyoutSubItem)firstMenu.Items[7];
+            var secondSpeed = (MenuFlyoutSubItem)secondMenu.Items[7];
             Expect(firstSpeed.Text == "播放倍速（1.0×）" && secondSpeed.Text == "播放倍速（1.5×）" &&
                 ((RadioMenuFlyoutItem)firstSpeed.Items[2]).IsChecked &&
                 ((RadioMenuFlyoutItem)secondSpeed.Items[4]).IsChecked,
                 "each video context menu shows its own playback speed submenu and preset check");
             Expect(videos[1].AudioIndicatorVisibility == Visibility.Visible && videos[1].AudioIndicatorText == "50%" &&
                 videos[1].AudioIndicatorTextVisibility == Visibility.Visible &&
-                videos[0].AudioIndicatorVisibility == Visibility.Collapsed && videos[1].Details.Contains("拉伸") &&
-                videos[1].Details.Contains("1.5×"),
-                "cards surface non-default audio, fit and speed states");
+                videos[0].AudioIndicatorVisibility == Visibility.Collapsed &&
+                videos[0].PinnedVisibility == Visibility.Visible && videos[1].PinnedVisibility == Visibility.Collapsed &&
+                videos[0].FavoriteVisibility == Visibility.Collapsed && videos[1].FavoriteVisibility == Visibility.Visible &&
+                videos[0].MissingBadgeVisibility == Visibility.Collapsed && videos[1].MissingBadgeVisibility == Visibility.Visible,
+                "cards surface audio, pin, favorite and missing badges without bottom details text");
             var fullVolumeItem = new VideoItem(options.Video);
             fullVolumeItem.SetPreferences(new WallpaperPreferences { Muted = false, Volume = 100 });
             Expect(fullVolumeItem.AudioIndicatorVisibility == Visibility.Visible &&
                 fullVolumeItem.AudioIndicatorTextVisibility == Visibility.Collapsed,
                 "100% volume badge hides empty text so the speaker icon stays centered");
             Expect(secondModes.All(choice => choice.Tag as string == alternate) &&
-                ((ToggleMenuFlyoutItem)secondMenu.Items[3]).Tag as string == alternate &&
+                secondPin.Tag as string == alternate &&
+                secondFavorite.Tag as string == alternate &&
+                ((ToggleMenuFlyoutItem)secondMenu.Items[5]).Tag as string == alternate &&
                 secondVolume.Tag as string == alternate &&
                 secondSpeed.Tag as string == alternate,
                 "editing an inactive wallpaper targets its own path");
@@ -305,22 +364,59 @@ public sealed partial class MainWindow
             Expect(ThemeSelector.SelectedIndex == 0 && Root.RequestedTheme == ElementTheme.Default,
                 "theme selector restores System default theme from core state");
 
-            // Filter and sort controls on library page.
+            // Filter, sort, pinned priority, and manual drag-reorder gating on library page.
+            var zPinned = Path.Combine(options.ReportDirectory, "zzz-pinned.mp4");
             ApplyState(new CoreState
             {
                 Version = CoreClient.ExpectedVersion,
-                Videos = [options.Video, searchVideo],
-                VideoSettings = [new() { Muted = false, Volume = 80 }, new() { Muted = true }]
+                Videos = [zPinned, options.Video, searchVideo],
+                VideoSettings =
+                [
+                    new() { Pinned = true, Favorite = false, Muted = true },
+                    new() { Pinned = false, Favorite = true, Muted = false, Volume = 80 },
+                    new() { Pinned = false, Favorite = false, Muted = true }
+                ]
             });
+            Expect(VideosGrid.CanDragItems && !VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
+                "manual sort with unfiltered multiple wallpapers enables custom full-area drag reordering");
             FilterSelector.SelectedIndex = 1;
+            Expect(videos.Count == 1 && videos[0].Path == options.Video && !VideosGrid.CanDragItems && !VideosGrid.AllowDrop,
+                "favorite filter surfaces only favorited wallpapers and disables drag reorder");
+            FilterSelector.SelectedIndex = 2;
             Expect(videos.Count == 1 && videos[0].Path == options.Video,
                 "audio-enabled filter surfaces only unmuted non-zero videos");
             FilterSelector.SelectedIndex = 0;
             SortSelector.SelectedIndex = 1;
-            Expect(videos.Count == 2 &&
-                StringComparer.CurrentCultureIgnoreCase.Compare(videos[0].FileName, videos[1].FileName) <= 0,
-                "name sort orders wallpaper cards alphabetically");
+            Expect(videos.Count == 3 && videos[0].Path == zPinned &&
+                StringComparer.CurrentCultureIgnoreCase.Compare(videos[1].FileName, videos[2].FileName) <= 0 &&
+                !VideosGrid.CanDragItems && !VideosGrid.AllowDrop,
+                "name sort keeps pinned wallpapers at the top, orders the rest alphabetically, and disables drag reorder");
             SortSelector.SelectedIndex = 0;
+            Expect(VideosGrid.CanDragItems && !VideosGrid.CanReorderItems && VideosGrid.AllowDrop,
+                "returning to manual sort re-enables drag reordering");
+            Expect(CanManualReorder("", 0, 0, 2) && !CanManualReorder("", 0, 0, 1) &&
+                !CanManualReorder("q", 0, 0, 3) && !CanManualReorder("", 1, 0, 3) && !CanManualReorder("", 0, 1, 3),
+                "manual reorder helper gates drag reordering to unfiltered manual sort with multiple items");
+            Expect(CalculateReorderTargetIndex(300, 50, 250, 194, 4, 6, 0, false) == 1 &&
+                CalculateReorderTargetIndex(900, 300, 250, 194, 4, 6, 0, false) == 5 &&
+                CalculateReorderTargetIndex(-20, -10, 250, 194, 4, 6, 0, false) == 0 &&
+                CalculateReorderTargetIndex(20, 20, 250, 194, 4, 6, 2, false) == 2 &&
+                CalculateReorderTargetIndex(900, 300, 250, 194, 4, 6, 2, true) == 1 &&
+                ResolveDropIndicatorSide(0, 2) == 1 && ResolveDropIndicatorSide(3, 1) == -1 && ResolveDropIndicatorSide(1, 1) == 0,
+                "grid slot calculation covers full card areas, empty trailing space, outer margins and pin boundaries");
+            var pinA = new VideoItem(@"C:\wallpapers\a.mp4"); pinA.SetPreferences(new WallpaperPreferences { Pinned = true });
+            var unpinB = new VideoItem(@"C:\wallpapers\b.mp4");
+            var pinC = new VideoItem(@"C:\wallpapers\c.mp4"); pinC.SetPreferences(new WallpaperPreferences { Pinned = true });
+            var unpinD = new VideoItem(@"C:\wallpapers\d.mp4");
+            pinA.SetDragging(true);
+            unpinB.SetDropIndicator(-1);
+            unpinD.SetDropIndicator(1);
+            Expect(pinA.CardOpacity < 0.5 &&
+                unpinB.DropBeforeVisibility == Visibility.Visible && unpinB.DropAfterVisibility == Visibility.Collapsed && unpinB.DropHighlightVisibility == Visibility.Visible &&
+                unpinD.DropAfterVisibility == Visibility.Visible && unpinD.DropBeforeVisibility == Visibility.Collapsed,
+                "drag visuals expose dimmed source state and left/right drop insertion indicators");
+            Expect(NormalizeReorderedPaths([unpinD, pinC, unpinB, pinA]).SequenceEqual([pinC.Path, pinA.Path, unpinD.Path, unpinB.Path]),
+                "reorder normalization preserves relative order within pinned and unpinned partitions");
 
             ApplyState(new CoreState
             {
@@ -382,10 +478,12 @@ public sealed partial class MainWindow
 
     private static void CheckWallpaperMenuLayout(MenuFlyout menu, ElementTheme theme, Action<bool, string> expect)
     {
-        var submenu = (MenuFlyoutSubItem)menu.Items[2];
-        var mute = (ToggleMenuFlyoutItem)menu.Items[3];
-        var volume = (MenuFlyoutSubItem)menu.Items[4];
-        var speed = (MenuFlyoutSubItem)menu.Items[5];
+        var pin = (ToggleMenuFlyoutItem)menu.Items[1];
+        var favorite = (ToggleMenuFlyoutItem)menu.Items[2];
+        var submenu = (MenuFlyoutSubItem)menu.Items[4];
+        var mute = (ToggleMenuFlyoutItem)menu.Items[5];
+        var volume = (MenuFlyoutSubItem)menu.Items[6];
+        var speed = (MenuFlyoutSubItem)menu.Items[7];
         var rows = menu.Items.Where(item => item is not MenuFlyoutSeparator)
             .Concat(submenu.Items)
             .Concat(volume.Items.Where(item => item is not MenuFlyoutSeparator))
@@ -411,19 +509,34 @@ public sealed partial class MainWindow
             Part(row, "TextBlock").VerticalAlignment == VerticalAlignment.Center &&
             Layout(row).Padding.Equals(Layout(mute).Padding) && Layout(row).MinHeight == Layout(mute).MinHeight),
             $"{theme} wallpaper menu rows share label alignment, padding and minimum height");
-        expect(IsTrailing(submenu, "SubItemChevron") && IsTrailing(volume, "SubItemChevron") && IsTrailing(speed, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
+        expect(IsTrailing(pin, "CheckGlyph") && IsTrailing(favorite, "CheckGlyph") &&
+            IsTrailing(submenu, "SubItemChevron") && IsTrailing(volume, "SubItemChevron") && IsTrailing(speed, "SubItemChevron") && IsTrailing(mute, "CheckGlyph") &&
             submenu.Items.All(row => IsTrailing(row, "CheckGlyph")) &&
             volume.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")) &&
             speed.Items.OfType<RadioMenuFlyoutItem>().All(row => IsTrailing(row, "CheckGlyph")),
             $"{theme} all wallpaper checks share the trailing chevron column");
         var choice = (RadioMenuFlyoutItem)submenu.Items[0];
         var unselected = (RadioMenuFlyoutItem)submenu.Items[1];
-        expect(Part(mute, "CheckGlyph").Opacity == 1 && Part(choice, "CheckGlyph").Opacity == 1 &&
+        expect(Part(pin, "CheckGlyph").Opacity == 1 && Part(favorite, "CheckGlyph").Opacity == 0 &&
+            Part(mute, "CheckGlyph").Opacity == 1 && Part(choice, "CheckGlyph").Opacity == 1 &&
             Part(unselected, "CheckGlyph").Opacity == 0, $"{theme} only checked options show a trailing check");
         mute.IsChecked = false;
         expect(Part(mute, "CheckGlyph").Opacity == 0 && IsTrailing(mute, "CheckGlyph"),
             $"{theme} toggling mute hides the check while preserving its column");
         mute.IsChecked = true;
+    }
+
+    private static T? FindNamedDescendant<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && match.Name == name) return match;
+            var nested = FindNamedDescendant<T>(child, name);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]

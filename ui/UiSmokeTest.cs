@@ -211,7 +211,7 @@ public sealed partial class MainWindow
             Navigation.SelectedItem = Navigation.MenuItems[1];
             ApplyState(await core.SendAsync("video-mute", options.Video, "0"));
             await AwaitState(value => !value.Muted);
-            Expect(!((ToggleMenuFlyoutItem)CreateWallpaperMenu(videos[0]).Items[3]).IsChecked, "wallpaper context menu reflects its persisted mute preference");
+            Expect(!((ToggleMenuFlyoutItem)CreateWallpaperMenu(videos[0]).Items[5]).IsChecked, "wallpaper context menu reflects its persisted mute preference");
             CoverageSelector.SelectedIndex = 2;
             await AwaitState(value => value.PauseFullscreen && value.ReleaseOnCover);
             Expect(CoverageSelector.SelectedIndex == 2, "ComboBox persists stop and release resources choice");
@@ -244,7 +244,7 @@ public sealed partial class MainWindow
             Expect(CoverageSelector.SelectedIndex == 0, "ComboBox permits continued playback while covered");
             ApplyState(await core.SendAsync("video-fit", options.Video, "1"));
             await AwaitState(value => value.Fit == 1);
-            Expect(((RadioMenuFlyoutItem)((MenuFlyoutSubItem)CreateWallpaperMenu(videos[0]).Items[2]).Items[1]).IsChecked, "wallpaper context menu reflects its persisted fit mode");
+            Expect(((RadioMenuFlyoutItem)((MenuFlyoutSubItem)CreateWallpaperMenu(videos[0]).Items[4]).Items[1]).IsChecked, "wallpaper context menu reflects its persisted fit mode");
             CoverageSelector.SelectedIndex = 2;
             await AwaitState(value => value.PauseFullscreen && value.ReleaseOnCover);
             ThemeSelector.SelectedIndex = 1;

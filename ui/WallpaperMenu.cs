@@ -16,6 +16,20 @@ public sealed partial class MainWindow
         var apply = new MenuFlyoutItem { Text = "应用为壁纸", Icon = MenuIcon("\uE768"), Tag = video.Path, Template = itemTemplate };
         apply.Click += ApplyItem_Click;
         menu.Items.Add(apply);
+        var pin = new ToggleMenuFlyoutItem
+        {
+            Text = "置顶壁纸", IsChecked = video.Pinned, Tag = video.Path,
+            Icon = MenuIcon("\uE718"), Template = itemTemplate
+        };
+        pin.Click += async (_, _) => await SendAsync("video-pin", video.Path, pin.IsChecked ? "1" : "0");
+        menu.Items.Add(pin);
+        var favorite = new ToggleMenuFlyoutItem
+        {
+            Text = "收藏壁纸", IsChecked = video.Favorite, Tag = video.Path,
+            Icon = MenuIcon(video.Favorite ? "\uE735" : "\uE734"), Template = itemTemplate
+        };
+        favorite.Click += async (_, _) => await SendAsync("video-favorite", video.Path, favorite.IsChecked ? "1" : "0");
+        menu.Items.Add(favorite);
         menu.Items.Add(new MenuFlyoutSeparator());
         var fit = new MenuFlyoutSubItem
         {
